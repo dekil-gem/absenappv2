@@ -1,0 +1,407 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --accent-color: #0f766e;
+  --accent-hover: #0d9488;
+  --accent-soft: #f0fdfa;
+  --accent-soft-dark: rgba(15, 118, 110, 0.18);
+  --accent-text: #ffffff;
+  --ui-scale: 1;
+}
+
+@layer base {
+  html {
+    font-size: calc(16px * var(--ui-scale, 1));
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.accent-bg {
+  background-color: var(--accent-color);
+  color: var(--accent-text);
+}
+
+.accent-bg:hover {
+  background-color: var(--accent-hover);
+}
+
+.accent-text {
+  color: var(--accent-color);
+}
+
+.accent-ring:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
+
+.accent-border {
+  border-color: var(--accent-color);
+}
+
+.accent-soft-bg {
+  background-color: var(--accent-soft);
+}
+
+.dark .accent-soft-bg {
+  background-color: var(--accent-soft-dark);
+}
+
+/* ============================================================
+   GLOBAL UI STYLE PRESETS (Klasik -> Modern -> Elegan -> Ultra)
+   ============================================================ */
+
+/* 1. Klasik — Formal institutional, sharp edges, crisp borders & subtle double-line headers */
+html[data-ui-style="classic"] body {
+  background-color: #eaedf2;
+}
+html.dark[data-ui-style="classic"] body {
+  background-color: #080c14;
+}
+html[data-ui-style="classic"] section,
+html[data-ui-style="classic"] article,
+html[data-ui-style="classic"] aside,
+html[data-ui-style="classic"] header,
+html[data-ui-style="classic"] .rounded-xl,
+html[data-ui-style="classic"] .rounded-2xl {
+  border-radius: 0.25rem !important;
+  box-shadow: none !important;
+}
+html[data-ui-style="classic"] section,
+html[data-ui-style="classic"] article,
+html[data-ui-style="classic"] header,
+html[data-ui-style="classic"] aside {
+  border-color: #cbd5e1;
+}
+html[data-ui-style="classic"] header {
+  border-bottom-width: 2px;
+  border-bottom-color: var(--accent-color);
+}
+html.dark[data-ui-style="classic"] section,
+html.dark[data-ui-style="classic"] article,
+html.dark[data-ui-style="classic"] aside {
+  border-color: #334155;
+}
+
+/* 2. Modern — Crisp balanced clarity with gentle borders */
+html[data-ui-style="modern"] body {
+  background-color: #f8fafc;
+}
+html.dark[data-ui-style="modern"] body {
+  background-color: #020617;
+}
+html[data-ui-style="modern"] main section,
+html[data-ui-style="modern"] main article {
+  box-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.05);
+}
+
+/* 3. Elegan (Soft) — Airy rounded surfaces & layered gentle shadow */
+html[data-ui-style="soft"] body {
+  background: linear-gradient(180deg, #f3f6f9 0%, #eef2f6 100%);
+  background-attachment: fixed;
+}
+html.dark[data-ui-style="soft"] body {
+  background: linear-gradient(180deg, #0b1120 0%, #070b14 100%);
+  background-attachment: fixed;
+}
+html[data-ui-style="soft"] main section,
+html[data-ui-style="soft"] main article {
+  border-radius: 1.25rem !important;
+  border-color: rgba(148, 163, 184, 0.28);
+  box-shadow: 0 12px 30px -18px rgba(15, 23, 42, 0.22), 0 2px 10px -4px rgba(15, 23, 42, 0.08);
+  transition: box-shadow 180ms ease, transform 180ms ease;
+}
+html[data-ui-style="soft"] main section:hover {
+  box-shadow: 0 16px 36px -18px rgba(15, 23, 42, 0.26), 0 4px 12px -4px rgba(15, 23, 42, 0.09);
+}
+html.dark[data-ui-style="soft"] main section,
+html.dark[data-ui-style="soft"] main article {
+  border-color: rgba(148, 163, 184, 0.16);
+  box-shadow: 0 16px 36px -16px rgba(0, 0, 0, 0.65);
+}
+
+/* 4. Ultra Modern — Translucent glassmorphism + luminous ambient backdrop */
+html[data-ui-style="ultra"] body {
+  background:
+    radial-gradient(circle at 10% 8%, var(--accent-soft) 0%, transparent 45%),
+    radial-gradient(circle at 90% 10%, rgba(56, 189, 248, 0.16) 0%, transparent 40%),
+    radial-gradient(circle at 55% 96%, rgba(16, 185, 129, 0.12) 0%, transparent 46%),
+    #eef3f8;
+  background-attachment: fixed;
+}
+html.dark[data-ui-style="ultra"] body {
+  background:
+    radial-gradient(circle at 12% 10%, var(--accent-soft-dark) 0%, transparent 46%),
+    radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.14) 0%, transparent 42%),
+    radial-gradient(circle at 50% 96%, rgba(15, 118, 110, 0.2) 0%, transparent 46%),
+    #020617;
+  background-attachment: fixed;
+}
+html[data-ui-style="ultra"] header,
+html[data-ui-style="ultra"] aside,
+html[data-ui-style="ultra"] main section,
+html[data-ui-style="ultra"] main article {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 14px 36px -18px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+}
+html[data-ui-style="ultra"] header,
+html[data-ui-style="ultra"] aside {
+  background-color: rgba(255, 255, 255, 0.72);
+}
+html[data-ui-style="ultra"] main section,
+html[data-ui-style="ultra"] main article {
+  background-color: rgba(255, 255, 255, 0.76);
+  border-color: rgba(255, 255, 255, 0.75);
+  border-radius: 1.25rem !important;
+}
+html.dark[data-ui-style="ultra"] header,
+html.dark[data-ui-style="ultra"] aside,
+html.dark[data-ui-style="ultra"] main section,
+html.dark[data-ui-style="ultra"] main article {
+  background-color: rgba(15, 23, 42, 0.68);
+  border-color: rgba(148, 163, 184, 0.2);
+  box-shadow: 0 18px 42px -18px rgba(0, 0, 0, 0.76), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+html[data-ui-style="ultra"] .accent-bg {
+  box-shadow: 0 8px 22px -6px var(--accent-color);
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+html[data-ui-style="ultra"] .accent-bg:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 26px -6px var(--accent-color);
+}
+
+/* Subtle animated gender avatar on QR cards (paused automatically when printing) */
+@keyframes cardAvatarFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.2px);
+  }
+}
+
+@keyframes cardAvatarBlink {
+  0%, 44%, 48%, 92%, 96%, 100% {
+    transform: scaleY(1);
+  }
+  46%, 94% {
+    transform: scaleY(0.12);
+  }
+}
+
+.card-avatar-float {
+  animation: cardAvatarFloat 3.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.card-avatar-blink {
+  animation: cardAvatarBlink 5.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center center;
+}
+
+/* Smooth animated transitions for admin dashboard charts on filter/range switch */
+@keyframes chartFilterReveal {
+  0% {
+    opacity: 0.42;
+    transform: translateY(6px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.chart-filter-animate {
+  animation: chartFilterReveal 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+.chart-chip-transition {
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 120ms ease;
+}
+
+.chart-chip-transition:active {
+  transform: scale(0.96);
+}
+
+/* Real-time cloud sync pulsing green dot ring in top bar */
+@keyframes cloudPulseRing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  70% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+.cloud-pulse-ring {
+  animation: cloudPulseRing 2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-avatar-float,
+  .card-avatar-blink,
+  .chart-filter-animate,
+  .cloud-pulse-ring {
+    animation: none !important;
+  }
+  .chart-chip-transition {
+    transition: none !important;
+  }
+}
+
+/* Mobile / Tablet safe area for bottom nav */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media print {
+  .card-avatar-float,
+  .card-avatar-blink {
+    animation: none !important;
+    transform: none !important;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 6mm;
+  }
+
+  html {
+    font-size: 16px !important;
+  }
+
+  html,
+  html[data-ui-style] body,
+  body,
+  #root,
+  .app-shell-root,
+  .app-shell-root > div,
+  .app-shell-main,
+  .app-shell-content,
+  .cards-view-root {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  html[data-ui-style] main section,
+  html[data-ui-style] main article {
+    background: #ffffff !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .qr-card-surface {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    box-shadow: none !important;
+  }
+
+  .card-print-only {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .card-print-page {
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    width: 100%;
+    margin: 0 !important;
+    padding: 1mm 0 0 !important;
+    box-sizing: border-box;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .card-print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .card-print-grid {
+    display: grid !important;
+    gap: 2.5mm !important;
+    width: fit-content !important;
+    margin: 0 auto !important;
+  }
+
+  .card-print-paired-grid {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    align-items: flex-start !important;
+    gap: 2.5mm 3mm !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .print-shadow-none {
+    box-shadow: none !important;
+  }
+}
+
+.card-print-only {
+  display: none;
+}

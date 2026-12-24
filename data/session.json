@@ -1,0 +1,33 @@
+[
+  {
+    "tokenHash": "0ae0629aaa1c9f69c20a17997706f39165f7d315972aa24857da01d352c3e170",
+    "role": "admin",
+    "userId": "verify-admin",
+    "username": "verify_admin",
+    "name": "Admin Verifikasi",
+    "assignedClass": "",
+    "createdAt": "2026-12-20T21:24:11.900Z",
+    "expiresAt": "2026-12-27T21:24:11.900Z"
+  },
+  {
+    "tokenHash": "fb534cea7dc34c569e0321797d57f2da51eda19b52073918e25ac6a6238f612d",
+    "role": "petugas",
+    "userId": "verify-petugas",
+    "username": "verify_petugas",
+    "name": "Guru Mapel Verifikasi",
+    "assignedClass": "",
+    "createdAt": "2026-12-20T21:24:11.901Z",
+    "expiresAt": "2026-12-27T21:24:11.901Z"
+  },
+  {
+    "tokenHash": "93b1491143b1f97618963866a029b995cf32981416247038cb31e70c149a3f84",
+    "role": "wali_kelas",
+    "userId": "u-wk-d39b37d6",
+    "username": "10ipa1",
+    "name": "Ihsan Nur Rahman F, M.Pd",
+    "assignedClass": "10 IPA 1",
+    "subject": "",
+    "createdAt": "2026-12-22T07:32:51.234Z",
+    "expiresAt": "2026-12-29T07:32:51.234Z"
+  }
+]

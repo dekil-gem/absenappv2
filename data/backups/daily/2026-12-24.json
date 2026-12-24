@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-24",
+  "savedAt": "2026-12-24T10:11:21.451Z",
+  "attendance": [
+    {
+      "id": "att-21af910780",
+      "personId": "g-1361d855c0",
+      "personType": "guru",
+      "code": "3206052212930001",
+      "name": "Akik Hasim Fajari",
+      "className": "Guru",
+      "date": "2026-12-24",
+      "checkInTime": "00:12:55",
+      "checkOutTime": "",
+      "status": "Sakit",
+      "method": "Portal Guru",
+      "sessionSlot": "harian",
+      "subject": "",
+      "note": "Periksa ke dokter / klinik",
+      "recordedBy": "Akik Hasim Fajari (Portal Guru)",
+      "updatedAt": "2026-12-24 00:17:18 WIB"
+    },
+    {
+      "id": "att-32622044f9",
+      "personId": "t-1d4443c283",
+      "personType": "tendik",
+      "code": "3206182401900002",
+      "name": "Ai Mutaram",
+      "className": "Staf TU / Tendik",
+      "date": "2026-12-24",
+      "checkInTime": "00:04:40",
+      "checkOutTime": "",
+      "status": "Hadir",
+      "method": "Simulasi",
+      "sessionSlot": "harian",
+      "subject": "",
+      "note": "Jam 7â8",
+      "recordedBy": "Administrator Utama",
+      "updatedAt": "2026-12-24 00:04:40 WIB"
+    }
+  ],
+  "leaves": [],
+  "waLogs": []
+}

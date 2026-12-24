@@ -1,0 +1,198 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Hardened Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        ('email' in request.auth.token && request.auth.token.email == 'hasimfajari@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidSchoolSetting(data) {
+      return data.keys().hasAll([
+          'schoolName', 'checkInStart', 'checkInLate', 'checkOutStart',
+          'themeMode', 'accentColor', 'tableDensity', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'foundationName', 'schoolName', 'schoolAddress', 'npsn', 'nsm', 'schoolEmail',
+          'academicYear', 'principalName', 'principalNip', 'checkInStart', 'checkInLate',
+          'checkOutStart', 'themeMode', 'uiStyle', 'accentColor', 'tableDensity',
+          'uiScale', 'qrSoundEnabled', 'qrVoiceEnabled', 'qrVoiceGender',
+          'qrVoiceLanguage', 'qrVoiceName', 'qrVoicePitch', 'counselorName',
+          'syncIntervalSec', 'updatedByUid', 'updatedAt'
+        ])
+        && (!('foundationName' in data) || (data.foundationName is string && data.foundationName.size() <= 160))
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120
+        && (!('schoolAddress' in data) || (data.schoolAddress is string && data.schoolAddress.size() <= 300))
+        && (!('npsn' in data) || (data.npsn is string && data.npsn.size() <= 30))
+        && (!('nsm' in data) || (data.nsm is string && data.nsm.size() <= 30))
+        && (!('schoolEmail' in data) || (data.schoolEmail is string && data.schoolEmail.size() <= 160))
+        && (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 20))
+        && (!('principalName' in data) || (data.principalName is string && data.principalName.size() <= 120))
+        && (!('principalNip' in data) || (data.principalNip is string && data.principalNip.size() <= 40))
+        && data.checkInStart is string && data.checkInStart.size() == 5 && data.checkInStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.checkInLate is string && data.checkInLate.size() == 5 && data.checkInLate.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.checkOutStart is string && data.checkOutStart.size() == 5 && data.checkOutStart.matches('^([01]\\d|2[0-3]):[0-5]\\d$')
+        && data.themeMode is string && data.themeMode in ['light', 'dark']
+        && (!('uiStyle' in data) || (data.uiStyle is string && data.uiStyle in ['classic', 'modern', 'soft', 'ultra']))
+        && data.accentColor is string && data.accentColor in ['emerald', 'blue', 'indigo', 'amber', 'rose', 'slate']
+        && data.tableDensity is string && data.tableDensity in ['compact', 'normal', 'comfortable']
+        && (!('uiScale' in data) || (data.uiScale is number && data.uiScale >= 0.8 && data.uiScale <= 1.25))
+        && (!('qrSoundEnabled' in data) || data.qrSoundEnabled is bool)
+        && (!('qrVoiceEnabled' in data) || data.qrVoiceEnabled is bool)
+        && (!('qrVoiceGender' in data) || (data.qrVoiceGender is string && data.qrVoiceGender in ['female', 'male']))
+        && (!('qrVoiceLanguage' in data) || (data.qrVoiceLanguage is string && data.qrVoiceLanguage in ['id', 'en', 'ar', 'su']))
+        && (!('qrVoiceName' in data) || (data.qrVoiceName is string && data.qrVoiceName.size() <= 120))
+        && (!('qrVoicePitch' in data) || (data.qrVoicePitch is number && data.qrVoicePitch >= 0 && data.qrVoicePitch <= 1.4))
+        && (!('counselorName' in data) || (data.counselorName is string && data.counselorName.size() <= 120))
+        && (!('syncIntervalSec' in data) || (data.syncIntervalSec is number && data.syncIntervalSec >= 5 && data.syncIntervalSec <= 300))
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'assignedClass', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role is string && data.role in ['member', 'wali_kelas', 'petugas', 'admin']
+        && (!('assignedClass' in data) || (data.assignedClass is string && data.assignedClass.size() <= 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAttendanceSnapshot(data) {
+      return data.keys().hasAll(['code', 'name', 'className', 'date', 'status', 'recordedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'className', 'date', 'checkInTime', 'checkOutTime', 'status', 'recordedByUid', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 60
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('checkInTime' in data) || (data.checkInTime is string && data.checkInTime.size() <= 10))
+        && (!('checkOutTime' in data) || (data.checkOutTime is string && data.checkOutTime.size() <= 10))
+        && data.status is string && data.status in ['Hadir', 'Terlambat', 'Pulang', 'Izin', 'Sakit', 'Alpha']
+        && data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'detail', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['action', 'detail', 'createdByUid', 'createdAt'])
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.detail is string && data.detail.size() <= 300
+        && data.createdByUid is string && data.createdByUid == request.auth.uid
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // ---- Admins Allowlist (managed via Console / server only) ----
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // ---- Non-sensitive School Settings ----
+    match /schoolSettings/{settingId} {
+      allow get: if isValidId(settingId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(settingId) && isVerified() && isValidSchoolSetting(incoming()) && isAdmin();
+      allow update: if isValidId(settingId) && isVerified() && isValidSchoolSetting(incoming()) && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'foundationName', 'schoolName', 'schoolAddress', 'npsn', 'nsm', 'schoolEmail',
+          'academicYear', 'principalName', 'principalNip', 'checkInStart', 'checkInLate',
+          'checkOutStart', 'themeMode', 'uiStyle', 'accentColor', 'tableDensity',
+          'uiScale', 'qrSoundEnabled', 'qrVoiceEnabled', 'qrVoiceGender',
+          'qrVoiceLanguage', 'qrVoiceName', 'qrVoicePitch', 'counselorName',
+          'syncIntervalSec', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // ---- PII-Isolated User Profiles ----
+    match /userProfiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerified() && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && ('email' in request.auth.token && incoming().email == request.auth.token.email)
+        && (incoming().role == 'member' || isAdmin());
+      allow update: if isValidId(userId) && isVerified()
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().email == existing().email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---- Cloud Attendance Snapshots (no phone PII) ----
+    match /attendanceSnapshots/{recordId} {
+      allow get: if isValidId(recordId) && isVerified() && (isAdmin() || existing().recordedByUid == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || existing().recordedByUid == request.auth.uid);
+      allow create: if isValidId(recordId) && isVerified()
+        && isValidAttendanceSnapshot(incoming())
+        && incoming().recordedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(recordId) && isVerified()
+        && isValidAttendanceSnapshot(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().recordedByUid == existing().recordedByUid
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'name', 'className', 'date', 'checkInTime', 'checkOutTime', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // ---- Immutable Audit Logs ----
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isVerified() && (isAdmin() || existing().createdByUid == request.auth.uid);
+      allow list: if isVerified() && (isAdmin() || existing().createdByUid == request.auth.uid);
+      allow create: if isValidId(logId) && isVerified() && isValidAuditLog(incoming()) && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+  }
+}

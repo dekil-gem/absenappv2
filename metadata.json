@@ -1,0 +1,10 @@
+{
+  "name": "Remix Remix AbsensiQR MA BAITULHIK",
+  "description": "Sistem absensi QR terpusat dengan sinkronisasi waktu nyata, penyimpanan permanen anti-reset, kontrol akses per peran, cetak kartu KTP \u0026 laporan PDF, integrasi Excel/Spreadsheet, dan otomasi WhatsApp untuk MA BAITULHIK.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
