@@ -9,12 +9,17 @@ import {
 } from '../lib/photoUtils';
 import { BulkPhotoModal } from './BulkPhotoModal';
 import {
+  CARD_GAP_OPTIONS,
+  CARD_PAPER_PRESETS,
   CARD_SIZE_PRESETS,
   PRINT_SIDE_OPTIONS,
+  buildBatchPrintSheets,
   buildDuplexBackPages,
+  extractGradeLevel,
+  getBatchGridLayout,
   getCardPreset,
-  getRowsPerA4Page,
   paginateCards,
+  type CardPaperPresetId,
   type CardPrintSide,
   type CardSizePresetId,
 } from '../lib/cardPresets';
@@ -41,6 +46,7 @@ import {
   sanitizeEffectiveDays,
   type RecapCellCode,
 } from '../shared/calendar';
+import { hasEffectivePermission } from '../shared/permissions';
 import {
   DEFAULT_CARD_BG_URL,
   getLessonSessionLabel,
@@ -54,8 +60,9 @@ import {
   parseLessonSession,
   resolveCardDesign,
   resolveDailyAttendance,
+  TENDIK_UNIT_NAME,
 } from '../shared/rules';
-import type { LessonSessionId, PersonRecord, PersonType } from '../shared/types';
+import type { LessonSessionId, PersonRecord, PersonType, ReportScope } from '../shared/types';
 import { GenderAvatar } from './GenderAvatar';
 import { PaginationBar } from './PaginationBar';
 import { usePortal } from './PortalContext';
@@ -77,12 +84,25 @@ function cellBadgeClass(code: RecapCellCode): string {
 export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) {
   const { people, attendance, leaves, staffSettings, publicSettings, classes, session, toast, refreshBootstrap } = usePortal();
   const settings = staffSettings ?? publicSettings;
-  const canPrintCards = session?.role === 'admin' || session?.role === 'petugas';
+  const isAdmin = session?.role === 'admin';
   const isStaffSupervision = session?.role === 'wali_kelas' && isStaffSupervisionScope(session.assignedClass);
+  const canViewStaffReports = isAdmin || isStaffSupervision;
+  const canPrintCards = isAdmin || hasEffectivePermission(session, 'printQrCards', settings.rolePermissions);
+  const canExportReports = isAdmin || hasEffectivePermission(session, 'exportReports', settings.rolePermissions);
+  const canEditPhotos =
+    isAdmin ||
+    hasEffectivePermission(session, 'bulkPhotos', settings.rolePermissions) ||
+    hasEffectivePermission(session, 'manageStudents', settings.rolePermissions);
   const today = getTodayDateString();
   const [mode, setMode] = useState<'cards' | 'report'>(
     initialSubTab === 'report' ? 'report' : canPrintCards ? 'cards' : 'report'
   );
+  const [reportScope, setReportScope] = useState<ReportScope>(() => {
+    if (isStaffSupervision) {
+      return session?.assignedClass === TENDIK_UNIT_NAME ? 'tendik' : 'guru';
+    }
+    return 'siswa';
+  });
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('daily');
   const [monthlyLayout, setMonthlyLayout] = useState<'summary' | 'matrix'>('summary');
   const [selectedClass, setSelectedClass] = useState('all');
@@ -96,6 +116,7 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
   const [reportPageSize, setReportPageSize] = useState<number>(50);
   const [reportPage, setReportPage] = useState<number>(1);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [preparingPrint, setPreparingPrint] = useState('');
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportingMonthlyBundle, setExportingMonthlyBundle] = useState(false);
   const [exportingDailyPdf, setExportingDailyPdf] = useState(false);
@@ -106,8 +127,17 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
   }, [qrMap]);
 
   useEffect(() => {
+    if (!canViewStaffReports && reportScope !== 'siswa') {
+      setReportScope('siswa');
+    }
+  }, [canViewStaffReports, reportScope]);
+
+  useEffect(() => {
     const onBefore = () => setIsPrinting(true);
-    const onAfter = () => setIsPrinting(false);
+    const onAfter = () => {
+      setIsPrinting(false);
+      setPreparingPrint('');
+    };
     window.addEventListener('beforeprint', onBefore);
     window.addEventListener('afterprint', onAfter);
     return () => {
@@ -116,16 +146,9 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
     };
   }, []);
 
-  const handlePrint = () => {
-    setIsPrinting(true);
-    window.setTimeout(() => {
-      window.print();
-    }, 80);
-  };
-
   useEffect(() => {
     setReportPage(1);
-  }, [selectedClass, selectedSession, reportPeriod, reportDate, reportMonth, monthlyLayout, reportPageSize]);
+  }, [selectedClass, selectedSession, reportScope, reportPeriod, reportDate, reportMonth, monthlyLayout, reportPageSize]);
 
   const sessionOptions = useMemo(
     () => getLessonSessionMetaList(settings.lessonSessions),
@@ -147,9 +170,14 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
     }
   }, [canPrintCards, mode]);
 
-  // QR Card print & lightweight filter/pagination options
+  // QR Card print & multi-class batch settings
   const [printSide, setPrintSide] = useState<CardPrintSide>('front');
   const [sizeId, setSizeId] = useState<CardSizePresetId>('ktp');
+  const [paperId, setPaperId] = useState<CardPaperPresetId>('a4');
+  const [cardGapMm, setCardGapMm] = useState<number>(2.5);
+  const [splitByClass, setSplitByClass] = useState<boolean>(true);
+  const [printScope, setPrintScope] = useState<'all_filtered' | 'current_page'>('all_filtered');
+  const [selectedCardClasses, setSelectedCardClasses] = useState<string[]>([]);
   const [showCutGuide, setShowCutGuide] = useState(true);
   const [showSlotGuide, setShowSlotGuide] = useState(false);
   const [cardSearch, setCardSearch] = useState('');
@@ -159,19 +187,19 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
   const [exportingZip, setExportingZip] = useState(false);
   const [zipProgress, setZipProgress] = useState('');
   const [uploadingPhotoId, setUploadingPhotoId] = useState<string | null>(null);
-  const [bulkPhotoOpen, setBulkPhotoOpen] = useState(initialSubTab === 'upload_photo' && canPrintCards);
+  const [bulkPhotoOpen, setBulkPhotoOpen] = useState(initialSubTab === 'upload_photo' && canEditPhotos);
 
   useEffect(() => {
     if (!initialSubTab) return;
     if (initialSubTab === 'report') {
       setMode('report');
-    } else if (initialSubTab === 'upload_photo' && canPrintCards) {
+    } else if (initialSubTab === 'upload_photo' && canEditPhotos) {
       setMode('cards');
       setBulkPhotoOpen(true);
     } else if (initialSubTab === 'cards' && canPrintCards) {
       setMode('cards');
     }
-  }, [initialSubTab, canPrintCards]);
+  }, [initialSubTab, canPrintCards, canEditPhotos]);
 
   const preset = useMemo(() => getCardPreset(sizeId), [sizeId]);
 
@@ -180,17 +208,50 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
     setShowSlotGuide(getCardPreset(nextId).defaultHasSlot);
   };
 
-  const filteredPeople = useMemo(
-    () =>
-      people.filter(
-        (p) => p.active && (selectedClass === 'all' ? true : p.className === selectedClass)
-      ),
-    [people, selectedClass]
-  );
+  // Strict privacy-separated people list for Reports mode
+  const filteredPeople = useMemo(() => {
+    return people.filter((p) => {
+      if (!p.active) return false;
+      if (p.type !== reportScope) return false;
+      if (reportScope === 'siswa' && selectedClass !== 'all' && p.className !== selectedClass) return false;
+      return true;
+    });
+  }, [people, reportScope, selectedClass]);
+
+  // All distinct class/unit options available for multi-select QR card batch printing
+  const cardClassCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of people) {
+      if (!p.active) continue;
+      const cls = p.className || 'Lainnya';
+      map.set(cls, (map.get(cls) ?? 0) + 1);
+    }
+    const keys = Array.from(map.keys()).sort((a, b) => a.localeCompare(b, 'id'));
+    return keys.map((name) => ({ name, count: map.get(name) ?? 0, grade: extractGradeLevel(name) }));
+  }, [people]);
+
+  const toggleCardClass = (className: string) => {
+    setSelectedCardClasses((prev) =>
+      prev.includes(className) ? prev.filter((c) => c !== className) : [...prev, className]
+    );
+  };
+
+  const applyGradeSelection = (grade: 'ALL' | 'X' | 'XI' | 'XII' | 'STAFF' | 'CLEAR') => {
+    if (grade === 'ALL' || grade === 'CLEAR') {
+      setSelectedCardClasses([]);
+      return;
+    }
+    const matched = cardClassCounts.filter((c) => c.grade === grade).map((c) => c.name);
+    setSelectedCardClasses(matched);
+  };
 
   const cardFilteredPeople = useMemo(() => {
     const q = cardSearch.trim().toLowerCase();
-    return filteredPeople.filter((p) => {
+    const classSet = new Set(selectedCardClasses);
+    return people.filter((p) => {
+      if (!p.active) return false;
+      if (classSet.size > 0 && !classSet.has(p.className)) return false;
+      if (selectedClass !== 'all' && classSet.size === 0 && p.className !== selectedClass) return false;
       if (cardTypeFilter !== 'all' && p.type !== cardTypeFilter) return false;
       if (!q) return true;
       return (
@@ -199,11 +260,11 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
         p.className.toLowerCase().includes(q)
       );
     });
-  }, [filteredPeople, cardTypeFilter, cardSearch]);
+  }, [people, selectedCardClasses, selectedClass, cardTypeFilter, cardSearch]);
 
   useEffect(() => {
     setCardPage(1);
-  }, [selectedClass, cardSearch, cardTypeFilter, cardPageSize]);
+  }, [selectedClass, selectedCardClasses, cardSearch, cardTypeFilter, cardPageSize]);
 
   const totalCardPages =
     cardPageSize > 0 ? Math.max(1, Math.ceil(cardFilteredPeople.length / cardPageSize)) : 1;
@@ -215,6 +276,11 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
     return cardFilteredPeople.slice(start, start + cardPageSize);
   }, [cardFilteredPeople, cardPageSize, safeCardPage]);
 
+  const batchPrintPeople = useMemo(
+    () => (printScope === 'current_page' ? visibleCards : cardFilteredPeople),
+    [printScope, visibleCards, cardFilteredPeople]
+  );
+
   const visibleCardStart =
     cardFilteredPeople.length === 0
       ? 0
@@ -225,6 +291,36 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
     cardPageSize <= 0
       ? cardFilteredPeople.length
       : Math.min(cardFilteredPeople.length, safeCardPage * cardPageSize);
+
+  const handlePrint = async () => {
+    if (mode === 'cards' && batchPrintPeople.length > 0) {
+      const missing = batchPrintPeople.filter((p) => !qrMapRef.current[p.id]);
+      if (missing.length > 0) {
+        setPreparingPrint(`Menyiapkan QR 0/${missing.length}...`);
+        try {
+          const updates: Record<string, string> = {};
+          for (let i = 0; i < missing.length; i++) {
+            const p = missing[i];
+            updates[p.id] = await generateQrDataUrl(p.qrValue, 320);
+            if ((i + 1) % 10 === 0 || i + 1 === missing.length) {
+              setPreparingPrint(`Menyiapkan QR ${i + 1}/${missing.length}...`);
+            }
+          }
+          setQrMap((prev) => ({ ...prev, ...updates }));
+        } catch (err) {
+          setPreparingPrint('');
+          toast((err as Error).message || 'Gagal menyiapkan kode QR cetak massal.', 'error');
+          return;
+        }
+      }
+      setPreparingPrint('Membuka dialog cetak...');
+    }
+    setIsPrinting(true);
+    window.setTimeout(() => {
+      setPreparingPrint('');
+      window.print();
+    }, 120);
+  };
 
   const dailyDayStatus = useMemo(
     () => getDayCalendarStatus(reportDate, effectiveDays, calendarEvents),
@@ -555,12 +651,12 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
     setExportingMonthlyBundle(true);
     try {
       const sessionSlug = selectedSession !== 'all' ? `_${selectedSession}` : '';
-      const filename = `rekap_bulanan_lengkap_${reportMonth}${sessionSlug}.xlsx`;
+      const filename = `rekap_bulanan_${reportScope}_${reportMonth}${sessionSlug}.xlsx`;
       await apiDownloadFile(
-        `/api/excel/monthly-recap?month=${encodeURIComponent(reportMonth)}&session=${encodeURIComponent(selectedSession)}`,
+        `/api/excel/monthly-recap?month=${encodeURIComponent(reportMonth)}&session=${encodeURIComponent(selectedSession)}&scope=${encodeURIComponent(reportScope)}`,
         filename
       );
-      toast(`Rekapitulasi bulanan bertab (${filename}) berhasil diunduh.`, 'success');
+      toast(`Rekapitulasi bulanan ${reportScope} (${filename}) berhasil diunduh.`, 'success');
     } catch (err) {
       toast((err as Error).message || 'Gagal mengekspor rekapitulasi bulanan bertab.', 'error');
     } finally {
@@ -618,30 +714,41 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
   const cardBg = settings.assets.cardBgUrl || DEFAULT_CARD_BG_URL;
   const sideOption = PRINT_SIDE_OPTIONS.find((opt) => opt.id === printSide) ?? PRINT_SIDE_OPTIONS[0];
 
-  const rowsPerPage = useMemo(() => getRowsPerA4Page(preset, 2.5), [preset]);
-  const cardsPerA4Sheet = preset.duplexCols * rowsPerPage;
-  const pairsPerRow = preset.widthMm * 2 + 2 <= 96 ? 2 : 1;
+  const reserveHeaderMm = splitByClass && paperId !== 'pvc_single' ? 9 : 0;
+  const batchLayout = useMemo(
+    () => getBatchGridLayout(preset, paperId, cardGapMm, reserveHeaderMm),
+    [preset, paperId, cardGapMm, reserveHeaderMm]
+  );
+  const rowsPerPage = batchLayout.rows;
+  const cardsPerA4Sheet = batchLayout.perPage;
+  const pairsPerRow = preset.widthMm * 2 + 2 <= (batchLayout.paper.widthMm - batchLayout.paper.marginXMm * 2) ? 2 : 1;
   const pairsPerA4Sheet = pairsPerRow * rowsPerPage;
 
   const frontSheetPages = useMemo(
-    () => paginateCards(visibleCards, preset.duplexCols, rowsPerPage),
-    [visibleCards, preset.duplexCols, rowsPerPage]
-  );
-  const pairedSheetPages = useMemo(
-    () => paginateCards(visibleCards, pairsPerRow, rowsPerPage),
-    [visibleCards, pairsPerRow, rowsPerPage]
+    () => paginateCards(visibleCards, batchLayout.cols, rowsPerPage),
+    [visibleCards, batchLayout.cols, rowsPerPage]
   );
   const duplexFrontPages = frontSheetPages;
   const duplexBackPages = useMemo(
-    () => buildDuplexBackPages(visibleCards, preset.duplexCols, rowsPerPage),
-    [visibleCards, preset.duplexCols, rowsPerPage]
+    () => buildDuplexBackPages(visibleCards, batchLayout.cols, rowsPerPage),
+    [visibleCards, batchLayout.cols, rowsPerPage]
   );
+
+  // Pure print batch sheets (supports multi-class page break & full filtered batch)
+  const batchSheets = useMemo(
+    () =>
+      buildBatchPrintSheets(
+        batchPrintPeople,
+        printSide === 'both_paired' ? pairsPerRow : batchLayout.cols,
+        rowsPerPage,
+        splitByClass && batchLayout.paper.id !== 'pvc_single',
+        printSide === 'both_duplex'
+      ),
+    [batchPrintPeople, printSide, pairsPerRow, batchLayout.cols, batchLayout.paper.id, rowsPerPage, splitByClass]
+  );
+
   const activeSheetCount =
-    printSide === 'both_paired'
-      ? pairedSheetPages.length
-      : printSide === 'both_duplex'
-        ? duplexFrontPages.length * 2
-        : frontSheetPages.length;
+    printSide === 'both_duplex' ? batchSheets.length * 2 : batchSheets.length;
 
   const handleSinglePhotoUpload = async (person: PersonRecord, file: File) => {
     setUploadingPhotoId(person.id);
@@ -677,11 +784,15 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
   };
 
   const gridColsStyle = {
-    gridTemplateColumns: `repeat(${preset.duplexCols}, ${preset.widthMm}mm)`,
+    gridTemplateColumns: `repeat(${batchLayout.cols}, ${preset.widthMm}mm)`,
+    gap: `${batchLayout.gapMm}mm`,
   };
 
   return (
     <div className="cards-view-root space-y-5">
+      {mode === 'cards' && (
+        <style>{`@media print { @page { size: ${batchLayout.paper.widthMm}mm ${batchLayout.paper.heightMm}mm; margin: ${batchLayout.paper.marginYMm}mm ${batchLayout.paper.marginXMm}mm; } }`}</style>
+      )}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">
@@ -702,15 +813,17 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {mode === 'cards' && canPrintCards && (
             <>
-              <button
-                type="button"
-                onClick={() => setBulkPhotoOpen(true)}
-                className="inline-flex items-center gap-2 rounded-lg border border-teal-300 bg-teal-50 px-3.5 py-2 text-sm font-medium text-teal-800 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300 dark:hover:bg-teal-950 transition-colors whitespace-nowrap shrink-0"
-                title="Unggah banyak foto kartu sekaligus (cocokkan otomatis berdasarkan NISN/NIP atau Nama)"
-              >
-                <ImagePlus className="h-4 w-4" />
-                Upload Foto
-              </button>
+              {canEditPhotos && (
+                <button
+                  type="button"
+                  onClick={() => setBulkPhotoOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-lg border border-teal-300 bg-teal-50 px-3.5 py-2 text-sm font-medium text-teal-800 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300 dark:hover:bg-teal-950 transition-colors whitespace-nowrap shrink-0"
+                  title="Unggah banyak foto kartu sekaligus (cocokkan otomatis berdasarkan NISN/NIP atau Nama)"
+                >
+                  <ImagePlus className="h-4 w-4" />
+                  Upload Foto
+                </button>
+              )}
               <button
                 type="button"
                 disabled={exportingZip || cardFilteredPeople.length === 0}
@@ -723,7 +836,7 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
               </button>
             </>
           )}
-          {mode === 'report' && (
+          {mode === 'report' && canExportReports && (
             <>
               <button
                 type="button"
@@ -744,12 +857,12 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                       settings,
                       date: reportDate,
                       sessionFilter: selectedSession,
-                      classFilter: selectedClass,
-                      people,
+                      classFilter: reportScope === 'siswa' ? selectedClass : 'all',
+                      people: filteredPeople,
                       attendance,
                     })
                       .then(({ filename, documentId }) =>
-                        toast(`Ringkasan PDF resmi berhasil diunduh: ${filename} (ID: ${documentId})`, 'success')
+                        toast(`Ringkasan PDF resmi ${reportScope} berhasil diunduh: ${filename} (ID: ${documentId})`, 'success')
                       )
                       .catch((err: unknown) =>
                         toast(err instanceof Error ? err.message : 'Gagal membuat PDF harian resmi.', 'error')
@@ -757,7 +870,7 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                       .finally(() => setExportingDailyPdf(false));
                   }}
                   className="inline-flex items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2 text-sm font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-60 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200 dark:hover:bg-rose-950 transition-colors whitespace-nowrap shrink-0"
-                  title="Unduh ringkasan harian resmi PDF lengkap dengan kop madrasah, rekap per peran/kelas, dan tanda tangan digital Kepala Madrasah"
+                  title="Unduh ringkasan harian resmi PDF lengkap dengan kop madrasah dan tanda tangan digital Kepala Madrasah"
                 >
                   <FileText className="h-4 w-4" />
                   {exportingDailyPdf ? 'Menyusun PDF...' : 'Ringkasan PDF Resmi'}
@@ -769,21 +882,22 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                   disabled={exportingMonthlyBundle}
                   onClick={() => void handleExportMonthlyMultiTab()}
                   className="inline-flex items-center gap-2 rounded-lg border border-teal-400 bg-teal-50 px-3.5 py-2 text-sm font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60 dark:border-teal-700 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-950 transition-colors whitespace-nowrap shrink-0"
-                  title="Unduh Excel bertab lengkap: Ringkasan, Rekap Per Kelas, Siswa, Matriks Siswa, Guru, Matriks Guru, Tendik & Kalender"
+                  title="Unduh Excel bertab terpisah khusus kategori aktif (Siswa / Guru / Tendik)"
                 >
                   <FileSpreadsheet className="h-4 w-4" />
-                  {exportingMonthlyBundle ? 'Menyusun...' : 'Rekap Bertab (.xlsx)'}
+                  {exportingMonthlyBundle ? 'Menyusun...' : `Rekap ${reportScope === 'siswa' ? 'Siswa' : reportScope === 'guru' ? 'Guru' : 'Tendik'} (.xlsx)`}
                 </button>
               )}
             </>
           )}
           <button
             type="button"
-            onClick={handlePrint}
-            className="accent-bg inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0"
+            disabled={Boolean(preparingPrint)}
+            onClick={() => void handlePrint()}
+            className="accent-bg inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             <Printer className="h-4 w-4" />
-            Cetak / Simpan PDF
+            {preparingPrint || 'Cetak / Simpan PDF'}
           </button>
         </div>
       </div>
@@ -817,38 +931,55 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
           </div>
         )}
 
-        {session?.role === 'wali_kelas' && !isStaffSupervision ? (
-          <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-            Kelas: {session.assignedClass}
-          </span>
-        ) : (
-          <select
-            aria-label="Filter kelas cetak"
-            value={selectedClass}
-            onChange={(e) => setSelectedClass(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
-          >
-            {isStaffSupervision ? (
-              <>
-                <option value="all">Semua {session?.assignedClass}</option>
-                {session?.assignedClass === 'Guru & Tendik' && (
-                  <>
-                    <option value="Dewan Guru">Dewan Guru</option>
-                    <option value="Staf TU / Tendik">Staf TU / Tendik</option>
-                  </>
-                )}
-              </>
-            ) : (
-              <>
-                <option value="all">Semua Kelas, Guru &amp; Tendik</option>
-                {classes.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-                <option value="Dewan Guru">Dewan Guru</option>
-                <option value="Staf TU / Tendik">Staf TU / Tendik</option>
-              </>
-            )}
-          </select>
+        {/* Strict Report Scope Switcher — Guru & Tendik hidden from regular petugas & wali kelas */}
+        {mode === 'report' && (
+          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-200/70 dark:bg-slate-800">
+            {([
+              ...(!isStaffSupervision ? [{ id: 'siswa' as ReportScope, label: 'Laporan Siswa' }] : []),
+              ...(canViewStaffReports
+                ? [
+                    { id: 'guru' as ReportScope, label: 'Dewan Guru' },
+                    { id: 'tendik' as ReportScope, label: 'Staf TU / Tendik' },
+                  ]
+                : []),
+            ]).map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => {
+                  setReportScope(sc.id);
+                  if (sc.id !== 'siswa') setSelectedClass('all');
+                }}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  reportScope === sc.id
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {sc.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {mode === 'report' && reportScope === 'siswa' && (
+          session?.role === 'wali_kelas' && !isStaffSupervision ? (
+            <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+              Kelas: {session.assignedClass}
+            </span>
+          ) : (
+            <select
+              aria-label="Filter kelas laporan"
+              value={selectedClass}
+              onChange={(e) => setSelectedClass(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+            >
+              <option value="all">Semua Kelas Siswa</option>
+              {classes.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          )
         )}
 
         {mode === 'report' && (
@@ -1088,7 +1219,105 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
               </div>
             </div>
 
-            {/* 3. Filter Cepat & Paginasi Ringan */}
+            {/* 3. Multi-Select Kelas Spesifik & Tingkat */}
+            <div className="space-y-2.5 border-t border-slate-100 dark:border-slate-800 pt-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Saringan Kelas Spesifik (Multi-Pilih)
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([
+                    { id: 'ALL', label: 'Semua' },
+                    { id: 'X', label: 'Kelas X' },
+                    { id: 'XI', label: 'Kelas XI' },
+                    { id: 'XII', label: 'Kelas XII' },
+                    ...(canViewStaffReports ? [{ id: 'STAFF' as const, label: 'Guru & Tendik' }] : []),
+                    { id: 'CLEAR', label: 'Bersihkan' },
+                  ] as const).map((btn) => (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      onClick={() => applyGradeSelection(btn.id)}
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                {cardClassCounts.map((cls) => {
+                  const active = selectedCardClasses.includes(cls.name);
+                  return (
+                    <button
+                      key={cls.name}
+                      type="button"
+                      onClick={() => toggleCardClass(cls.name)}
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'accent-border accent-soft-bg accent-text font-semibold'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                      }`}
+                    >
+                      <span>{cls.name}</span>
+                      <span className="font-mono text-[10px] opacity-75">{cls.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 4. Tata Letak Kertas Batch KTP / ID Card */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 border-t border-slate-100 dark:border-slate-800 pt-3.5 text-xs">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Ukuran Kertas Cetak Massal
+                </label>
+                <select
+                  aria-label="Ukuran kertas cetak massal"
+                  value={paperId}
+                  onChange={(e) => setPaperId(e.target.value as CardPaperPresetId)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                >
+                  {CARD_PAPER_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>{p.label}</option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">{batchLayout.paper.description}</p>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Jarak Antar Kartu
+                </label>
+                <select
+                  aria-label="Jarak antar kartu"
+                  value={cardGapMm}
+                  disabled={paperId === 'pvc_single'}
+                  onChange={(e) => setCardGapMm(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950"
+                >
+                  {CARD_GAP_OPTIONS.map((g) => (
+                    <option key={g.value} value={g.value}>{g.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                  Cakupan Cetak
+                </label>
+                <select
+                  aria-label="Cakupan cetak"
+                  value={printScope}
+                  onChange={(e) => setPrintScope(e.target.value as 'all_filtered' | 'current_page')}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="all_filtered">Seluruh Hasil Filter ({cardFilteredPeople.length} kartu)</option>
+                  <option value="current_page">Halaman Pratinjau Ini ({visibleCards.length} kartu)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* 5. Filter Cepat & Paginasi Ringan */}
             <div className="flex flex-wrap items-center gap-2.5 border-t border-slate-100 dark:border-slate-800 pt-3.5">
               <input
                 type="text"
@@ -1106,11 +1335,11 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
               >
                 <option value="all">Semua Tipe</option>
                 <option value="siswa">Siswa</option>
-                <option value="guru">Guru</option>
-                <option value="tendik">Staf TU / Tendik</option>
+                {canViewStaffReports && <option value="guru">Guru</option>}
+                {canViewStaffReports && <option value="tendik">Staf TU / Tendik</option>}
               </select>
               <select
-                aria-label="Jumlah kartu per halaman"
+                aria-label="Jumlah kartu per halaman pratinjau"
                 value={cardPageSize}
                 onChange={(e) => setCardPageSize(Number(e.target.value))}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs sm:text-sm dark:border-slate-700 dark:bg-slate-950"
@@ -1120,13 +1349,14 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                 <option value={40}>40 kartu</option>
                 <option value={0}>Tampilkan semua</option>
               </select>
-              {(cardSearch || cardTypeFilter !== 'all' || selectedClass !== 'all') && (
+              {(cardSearch || cardTypeFilter !== 'all' || selectedClass !== 'all' || selectedCardClasses.length > 0) && (
                 <button
                   type="button"
                   onClick={() => {
                     setCardSearch('');
                     setCardTypeFilter('all');
                     setSelectedClass('all');
+                    setSelectedCardClasses([]);
                   }}
                   className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 underline"
                 >
@@ -1134,11 +1364,11 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                 </button>
               )}
               <span className="ml-auto font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                ZIP: {cardFilteredPeople.length} orang ({printSide === 'front' ? 'depan' : 'depan + belakang'})
+                Batch: {batchPrintPeople.length} kartu · {activeSheetCount} hal. ({batchLayout.paper.shortLabel})
               </span>
             </div>
 
-            {/* 4. Opsi Panduan & Ringkasan */}
+            {/* 6. Opsi Panduan & Ringkasan */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-3 text-xs">
               <div className="flex flex-wrap items-center gap-4">
                 <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -1157,12 +1387,22 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                   />
                   Panduan lubang tali / gantungan
                 </label>
+                {paperId !== 'pvc_single' && (
+                  <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={splitByClass}
+                      onChange={(e) => setSplitByClass(e.target.checked)}
+                    />
+                    Pisah halaman per kelas
+                  </label>
+                )}
               </div>
               <p className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                {visibleCardStart}–{visibleCardEnd}/{cardFilteredPeople.length} kartu ·{' '}
+                Pratinjau {visibleCardStart}–{visibleCardEnd}/{cardFilteredPeople.length} ·{' '}
                 {printSide === 'both_paired'
-                  ? `${pairsPerA4Sheet} pasang/A4`
-                  : `${cardsPerA4Sheet} kartu/A4`}{' '}
+                  ? `${pairsPerA4Sheet} pasang/hal`
+                  : `${cardsPerA4Sheet} kartu/hal`}{' '}
                 ({activeSheetCount} hal. cetak)
               </p>
             </div>
@@ -1362,14 +1602,20 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
           )}
           </div>
 
-          {/* Dedicated Pure Print Output — ONLY cards packed cleanly per A4 sheet */}
-          {cardFilteredPeople.length > 0 && (
+          {/* Dedicated Pure Print Output — Batch KTP/ID sheets with optional per-class separation */}
+          {batchPrintPeople.length > 0 && (
             <div className="card-print-only" aria-hidden="true">
               {printSide === 'front' &&
-                frontSheetPages.map((pagePeople, pageIdx) => (
-                  <div key={`print-front-${pageIdx}`} className="card-print-page">
+                batchSheets.map((sheet, sheetIdx) => (
+                  <div key={`print-front-${sheetIdx}`} className="card-print-page">
+                    {sheet.label && paperId !== 'pvc_single' && (
+                      <div className="w-full text-[9px] font-semibold text-slate-600 flex justify-between px-1 pb-1.5 border-b border-slate-300 mb-2">
+                        <span>{settings.schoolName} — {sheet.label}</span>
+                        <span>Hal. {sheet.pageIndexInGroup}/{sheet.totalPagesInGroup} · {sheet.items.length} kartu</span>
+                      </div>
+                    )}
                     <div className="card-print-grid" style={gridColsStyle}>
-                      {pagePeople.map((p) => (
+                      {sheet.items.map((p) => (
                         <QrCardFront
                           key={`pf-${p.id}`}
                           person={p}
@@ -1386,10 +1632,16 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                 ))}
 
               {printSide === 'both_paired' &&
-                pairedSheetPages.map((pagePeople, pageIdx) => (
-                  <div key={`print-paired-${pageIdx}`} className="card-print-page">
+                batchSheets.map((sheet, sheetIdx) => (
+                  <div key={`print-paired-${sheetIdx}`} className="card-print-page">
+                    {sheet.label && paperId !== 'pvc_single' && (
+                      <div className="w-full text-[9px] font-semibold text-slate-600 flex justify-between px-1 pb-1.5 border-b border-slate-300 mb-2">
+                        <span>{settings.schoolName} — {sheet.label}</span>
+                        <span>Hal. {sheet.pageIndexInGroup}/{sheet.totalPagesInGroup} · {sheet.items.length} pasang</span>
+                      </div>
+                    )}
                     <div className="card-print-paired-grid">
-                      {pagePeople.map((p) => (
+                      {sheet.items.map((p) => (
                         <div
                           key={`pp-${p.id}`}
                           className="print-break-inside-avoid flex flex-nowrap items-start shrink-0"
@@ -1427,12 +1679,18 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                 ))}
 
               {printSide === 'both_duplex' &&
-                duplexFrontPages.flatMap((pagePeople, pageIdx) => {
-                  const backRows = duplexBackPages[pageIdx] ?? [];
+                batchSheets.flatMap((sheet, sheetIdx) => {
+                  const backRows = sheet.backRows ?? [];
                   return [
-                    <div key={`print-df-${pageIdx}`} className="card-print-page">
+                    <div key={`print-df-${sheetIdx}`} className="card-print-page">
+                      {sheet.label && paperId !== 'pvc_single' && (
+                        <div className="w-full text-[9px] font-semibold text-slate-600 flex justify-between px-1 pb-1.5 border-b border-slate-300 mb-2">
+                          <span>{settings.schoolName} — {sheet.label} (DEPAN)</span>
+                          <span>Hal. {sheet.pageIndexInGroup}/{sheet.totalPagesInGroup}</span>
+                        </div>
+                      )}
                       <div className="card-print-grid" style={gridColsStyle}>
-                        {pagePeople.map((p) => (
+                        {sheet.items.map((p) => (
                           <QrCardFront
                             key={`pdf-${p.id}`}
                             person={p}
@@ -1446,7 +1704,13 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                         ))}
                       </div>
                     </div>,
-                    <div key={`print-db-${pageIdx}`} className="card-print-page">
+                    <div key={`print-db-${sheetIdx}`} className="card-print-page">
+                      {sheet.label && paperId !== 'pvc_single' && (
+                        <div className="w-full text-[9px] font-semibold text-slate-600 flex justify-between px-1 pb-1.5 border-b border-slate-300 mb-2">
+                          <span>{settings.schoolName} — {sheet.label} (BELAKANG)</span>
+                          <span>Hal. {sheet.pageIndexInGroup}/{sheet.totalPagesInGroup}</span>
+                        </div>
+                      )}
                       <div className="card-print-grid" style={gridColsStyle}>
                         {backRows.flat().map((p, slotIdx) =>
                           p ? (
@@ -1461,7 +1725,7 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
                             />
                           ) : (
                             <div
-                              key={`pempty-${pageIdx}-${slotIdx}`}
+                              key={`pempty-${sheetIdx}-${slotIdx}`}
                               style={{
                                 width: `${preset.widthMm}mm`,
                                 height: `${preset.heightMm}mm`,
@@ -1594,7 +1858,10 @@ export function CardsReportsView({ initialSubTab }: { initialSubTab?: string }) 
               · Sesi: <strong>{selectedSession === 'all' ? 'Semua Sesi' : getLessonSessionLabel(selectedSession, settings.lessonSessions)}</strong>
               {reportPeriod !== 'individual' && (
                 <>
-                  {' '}· Unit: <strong>{selectedClass === 'all' ? 'Semua Kelas, Guru & Tendik' : selectedClass}</strong>
+                  {' '}· Kategori: <strong>{reportScope === 'siswa' ? 'Siswa' : reportScope === 'guru' ? 'Dewan Guru' : 'Staf TU / Tendik'}</strong>
+                  {reportScope === 'siswa' && (
+                    <> · Kelas: <strong>{selectedClass === 'all' ? 'Semua Kelas' : selectedClass}</strong></>
+                  )}
                 </>
               )}{' '}
               · TA {settings.academicYear}

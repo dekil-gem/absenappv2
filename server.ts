@@ -46,6 +46,7 @@ import {
   unregisterSseClient,
 } from './server/sse';
 import {
+  appendAuditLog,
   buildClassStudentsTemplateBuffer,
   buildEmptyTemplateBuffer,
   buildFullBackupPayload,
@@ -59,13 +60,24 @@ import {
   loadStore,
   readScheduledBackupSnapshotBuffer,
   restoreFullBackupMerge,
+  sanitizeUserForAdmin,
   saveSheetsStatus,
   saveStore,
+  sealUserCredentialVault,
   updateSettings,
   verifyAndRepairStorage,
   writeDailyArchiveSnapshots,
   writeScheduledBackupSnapshot,
 } from './server/storage';
+import { AUDIT_CATEGORY_LABELS, filterAuditLogs, sanitizeAuditLogs, summarizeAuditStats } from './src/shared/audit';
+import {
+  canStaffScanClassNow,
+  DAY_OF_WEEK_LABELS,
+  isTeacherRequiredOnDate,
+  sanitizeScheduleOverrideEvent,
+  sanitizeTeacherScheduleEntry,
+  SCHEDULE_OVERRIDE_TYPE_LABELS,
+} from './src/shared/schedules';
 import {
   computeNextScheduledBackupIso,
   isScheduledBackupDue,
@@ -346,9 +358,11 @@ function enrichSessionWithPermissions(
   return {
     ...session,
     subject,
+    personId: user?.personId ?? session.personId,
     permissionProfile: permissionProfile ?? undefined,
     permissionOverrides,
     effectivePermissions,
+    unrestrictedOfficer: session.role === 'admin' || Boolean(user?.unrestrictedOfficer),
   };
 }
 
@@ -485,6 +499,16 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
       assignedClass: '',
     });
     setSessionCookie(req, res, rawToken);
+    appendAuditLog({
+      category: 'auth',
+      action: 'Login Admin (Env Passcode)',
+      actorId: 'env-admin',
+      actorName: 'Administrator Utama',
+      actorRole: 'admin',
+      detail: 'Berhasil masuk ke portal Admin.',
+      status: 'ok',
+      ip: req.ip,
+    });
     res.json({ session, token: rawToken });
     return;
   }
@@ -492,6 +516,16 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   const store = loadStore();
   const user = store.users.find((u) => u.username.toLowerCase() === username && u.active);
   if (!user || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
+    appendAuditLog({
+      category: 'auth',
+      action: 'Login gagal (sandi/username salah)',
+      actorId: username,
+      actorName: username,
+      actorRole: expectedRole || 'unknown',
+      detail: `Percobaan masuk gagal untuk username "${username}".`,
+      status: 'error',
+      ip: req.ip,
+    });
     res.status(401).json({ error: 'Username atau kata sandi tidak valid.' });
     return;
   }
@@ -518,7 +552,17 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     subject: user.subject ?? '',
   });
   setSessionCookie(req, res, rawToken);
-  res.json({ session, token: rawToken });
+  appendAuditLog({
+    category: 'auth',
+    action: 'Login berhasil',
+    actorId: user.id,
+    actorName: user.name,
+    actorRole: user.role,
+    detail: `Masuk sebagai ${user.role}${user.assignedClass ? ` (${user.assignedClass})` : ''}.`,
+    status: 'ok',
+    ip: req.ip,
+  });
+  res.json({ session: enrichSessionWithPermissions(session), token: rawToken });
 });
 
 app.post('/api/auth/pin-login', (req: Request, res: Response) => {
@@ -710,6 +754,18 @@ app.post('/api/auth/parent-login', (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/logout', (req: AuthenticatedRequest, res: Response) => {
+  if (req.session) {
+    appendAuditLog({
+      category: 'auth',
+      action: 'Logout',
+      actorId: req.session.userId,
+      actorName: req.session.name,
+      actorRole: req.session.role,
+      detail: 'Keluar dari sesi portal.',
+      status: 'ok',
+      ip: req.ip,
+    });
+  }
   revokeSession(req.sessionTokenHash);
   clearSessionCookie(req, res);
   res.json({ ok: true });
@@ -1748,26 +1804,43 @@ app.get('/api/bootstrap', requireRole('admin', 'petugas', 'wali_kelas'), (req: A
   const assignedClass = req.session!.assignedClass;
 
   const enrichedSession = enrichSessionWithPermissions(req.session!, settings)!;
+  const isStaffSupervisor =
+    role === 'admin' || (role === 'wali_kelas' && isStaffSupervisionScope(assignedClass));
   const hasViewAll = Boolean(enrichedSession.effectivePermissions?.viewAllClasses);
   const isWali = role === 'wali_kelas' && !hasViewAll;
-  const people = isWali
-    ? store.people.filter((p) => matchesAssignedScope(p.className, assignedClass, p.type))
-    : store.people;
-  const personIds = isWali ? new Set(people.map((p) => p.id)) : null;
-  const attendance = isWali
-    ? store.attendance.filter(
-        (a) =>
-          matchesAssignedScope(a.className, assignedClass, a.personType) ||
-          (personIds?.has(a.personId) ?? false)
-      )
-    : store.attendance;
-  const leaves = isWali
-    ? store.leaves.filter(
-        (l) =>
-          matchesAssignedScope(l.className, assignedClass) ||
-          (personIds?.has(l.personId) ?? false)
-      )
-    : store.leaves;
+
+  // Strict privacy isolation: Guru & Tendik data MUST NEVER leak to regular petugas / homeroom wali kelas
+  const people = store.people.filter((p) => {
+    if (isStaffSupervisor) {
+      return role === 'admin' ? true : matchesAssignedScope(p.className, assignedClass, p.type);
+    }
+    // Regular petugas / guru mapel / homeroom wali kelas: students only (plus own linked teacher profile for self-attendance)
+    if (p.type !== 'siswa') {
+      return Boolean(enrichedSession.personId && p.id === enrichedSession.personId);
+    }
+    if (isWali) {
+      return matchesAssignedScope(p.className, assignedClass, p.type);
+    }
+    return true;
+  });
+  const personIds = new Set(people.map((p) => p.id));
+  const attendance = store.attendance.filter((a) => {
+    if (role === 'admin') return true;
+    if (isStaffSupervisor) {
+      return matchesAssignedScope(a.className, assignedClass, a.personType) || personIds.has(a.personId);
+    }
+    if (a.personType !== 'siswa') {
+      return Boolean(enrichedSession.personId && a.personId === enrichedSession.personId);
+    }
+    if (isWali) {
+      return matchesAssignedScope(a.className, assignedClass, a.personType) || personIds.has(a.personId);
+    }
+    return true;
+  });
+  const leaves = store.leaves.filter((l) => {
+    if (role === 'admin') return true;
+    return personIds.has(l.personId) || (isWali && matchesAssignedScope(l.className, assignedClass));
+  });
 
   res.json({
     session: enrichedSession,
@@ -1776,7 +1849,7 @@ app.get('/api/bootstrap', requireRole('admin', 'petugas', 'wali_kelas'), (req: A
     attendance,
     leaves,
     waLogs: role === 'admin' ? store.waLogs : [],
-    users: role === 'admin' ? store.users.map(sanitizeUserForClient) : [],
+    users: role === 'admin' ? store.users.map(sanitizeUserForAdmin) : [],
     feedback:
       role === 'admin'
         ? (store.feedback ?? [])
@@ -1910,6 +1983,57 @@ app.post('/api/attendance/scan', requireRole('admin', 'petugas', 'wali_kelas'), 
   const today = getTodayDateString(now, settings.timeZone);
   const timeStr = getCurrentTimeString(now, settings.timeZone);
   const hhmm = timeStr.slice(0, 5);
+
+  // Enforce teaching schedule restriction for student scans unless Admin or Petugas Khusus (unrestrictedOfficer)
+  const enrichedScanner = enrichSessionWithPermissions(req.session!, settings);
+  if (person.type === 'siswa') {
+    const scanCheck = canStaffScanClassNow({
+      role: req.session!.role,
+      unrestrictedOfficer: enrichedScanner?.unrestrictedOfficer,
+      teacher: {
+        userId: req.session!.userId,
+        personId: enrichedScanner?.personId,
+        name: req.session!.name,
+      },
+      targetClassName: person.className,
+      targetPersonType: person.type,
+      dateStr: today,
+      timeHHmm: hhmm,
+      schedules: store.teacherSchedules ?? [],
+      overrides: store.scheduleOverrides ?? [],
+    });
+    if (!scanCheck.allowed) {
+      appendAuditLog({
+        category: 'scan',
+        action: 'Scan QR ditolak (di luar jadwal)',
+        actorId: req.session!.userId,
+        actorName: req.session!.name,
+        actorRole: req.session!.role,
+        targetType: person.type,
+        targetId: person.id,
+        targetName: `${person.name} (${person.className})`,
+        detail: scanCheck.reason,
+        status: 'error',
+        ip: req.ip,
+      });
+      res.status(403).json({ error: scanCheck.reason });
+      return;
+    }
+  }
+
+  appendAuditLog({
+    category: 'scan',
+    action: `Scan QR ${person.type}`,
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: person.type,
+    targetId: person.id,
+    targetName: `${person.name} (${person.className})`,
+    detail: `Sesi: ${sessionLabel} · Metode: ${method} · Pukul ${hhmm} ${tzLabel}`,
+    status: 'ok',
+    ip: req.ip,
+  });
 
   const existing = store.attendance.find(
     (a) =>
@@ -2049,6 +2173,42 @@ app.post('/api/attendance/manual', requireRole('admin', 'petugas', 'wali_kelas')
 
   const now = new Date();
   const timeStr = getCurrentTimeString(now);
+  const settingsForCheck = loadSettings();
+  const enrichedManual = enrichSessionWithPermissions(req.session!, settingsForCheck);
+  if (person.type === 'siswa') {
+    const manualCheck = canStaffScanClassNow({
+      role: req.session!.role,
+      unrestrictedOfficer: enrichedManual?.unrestrictedOfficer,
+      teacher: {
+        userId: req.session!.userId,
+        personId: enrichedManual?.personId,
+        name: req.session!.name,
+      },
+      targetClassName: person.className,
+      targetPersonType: person.type,
+      dateStr: date,
+      timeHHmm: timeStr.slice(0, 5),
+      schedules: store.teacherSchedules ?? [],
+      overrides: store.scheduleOverrides ?? [],
+    });
+    if (!manualCheck.allowed) {
+      res.status(403).json({ error: manualCheck.reason });
+      return;
+    }
+  }
+  appendAuditLog({
+    category: 'attendance',
+    action: `Absensi manual (${status})`,
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: person.type,
+    targetId: person.id,
+    targetName: `${person.name} (${person.className})`,
+    detail: `Tanggal: ${date} · Status: ${status}${note ? ` · ${note}` : ''}`,
+    status: 'ok',
+    ip: req.ip,
+  });
   let record = store.attendance.find(
     (a) =>
       a.personId === person.id &&
@@ -3534,14 +3694,35 @@ app.get('/api/excel/monthly-recap', requireRole('admin', 'petugas', 'wali_kelas'
   const rawSession = String(req.query?.session ?? 'all').trim();
   const sessionFilter: 'all' | import('./src/shared/types').LessonSessionId =
     rawSession === 'all' ? 'all' : parseLessonSession(rawSession);
+  const rawScope = String(req.query?.scope ?? '').trim().toLowerCase();
+  const isAdminOrSupervisor =
+    session.role === 'admin' || (session.role === 'wali_kelas' && isStaffSupervisionScope(session.assignedClass));
+  const reportScope: 'siswa' | 'guru' | 'tendik' =
+    rawScope === 'guru' || rawScope === 'tendik' || rawScope === 'siswa'
+      ? rawScope
+      : session.role === 'wali_kelas' && session.assignedClass === 'Dewan Guru'
+        ? 'guru'
+        : session.role === 'wali_kelas' && session.assignedClass === 'Staf TU / Tendik'
+          ? 'tendik'
+          : 'siswa';
+
+  // Hard privacy wall: Guru & Tendik reports are strictly blocked for regular petugas & class wali kelas
+  if ((reportScope === 'guru' || reportScope === 'tendik') && !isAdminOrSupervisor) {
+    res.status(403).json({
+      error: 'Laporan Guru & Tendik bersifat privat dan hanya dapat diakses oleh Admin atau KTU/Kepala Madrasah.',
+    });
+    return;
+  }
+
+  const scopedPeople = store.people.filter((p) => p.type === reportScope);
   const restrictedClass =
-    session.role === 'wali_kelas' && session.assignedClass && !isStaffSupervisionScope(session.assignedClass)
+    reportScope === 'siswa' && session.role === 'wali_kelas' && session.assignedClass && !isStaffSupervisionScope(session.assignedClass)
       ? session.assignedClass
       : undefined;
 
   const built = buildMonthlyMultiTabWorkbookData({
-    people: store.people,
-    attendance: store.attendance,
+    people: scopedPeople,
+    attendance: store.attendance.filter((a) => a.personType === reportScope),
     leaves: store.leaves,
     yearMonth,
     schoolName: settings.schoolName,
@@ -5098,7 +5279,7 @@ app.post('/api/wa/daily-recap', requireRole('admin'), async (req: AuthenticatedR
 
 app.get('/api/users', requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
   const store = loadStore();
-  res.json({ users: store.users.map(sanitizeUserForClient) });
+  res.json({ users: store.users.map(sanitizeUserForAdmin) });
 });
 
 app.get('/api/users/template', requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
@@ -5649,6 +5830,11 @@ app.post('/api/users', requireRole('admin'), (req: AuthenticatedRequest, res: Re
     passwordHash: hash,
     passwordSalt: salt,
     ...(pinCreds ? { pinHash: pinCreds.hash, pinSalt: pinCreds.salt } : {}),
+    unrestrictedOfficer: Boolean(body.unrestrictedOfficer),
+    credentialVaultEnc: sealUserCredentialVault({
+      password,
+      ...(rawPin ? { pin: rawPin } : {}),
+    }),
     active: body.active !== false,
     createdAt: now,
     updatedAt: now,
@@ -5656,9 +5842,22 @@ app.post('/api/users', requireRole('admin'), (req: AuthenticatedRequest, res: Re
 
   store.users.push(user);
   saveStore(store, true);
+  appendAuditLog({
+    category: 'users',
+    action: 'Tambah akun pengguna',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'user',
+    targetId: user.id,
+    targetName: `${user.name} (@${user.username})`,
+    detail: `Peran: ${user.role}${user.unrestrictedOfficer ? ' · Petugas Khusus' : ''}`,
+    status: 'ok',
+    ip: req.ip,
+  });
   broadcastDomainEvent('users_updated', { summary: `Akun ${user.username} ditambahkan` });
   scheduleAutoSheetsSync(`Tambah akun ${user.username}`);
-  res.status(201).json({ user: sanitizeUserForClient(user) });
+  res.status(201).json({ user: sanitizeUserForAdmin(user) });
 });
 
 app.put('/api/users/:id', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
@@ -5677,6 +5876,8 @@ app.put('/api/users/:id', requireRole('admin'), (req: AuthenticatedRequest, res:
   if (typeof body.subject === 'string') user.subject = body.subject.trim().slice(0, 80);
   if (typeof body.phone === 'string') user.phone = body.phone.trim();
   if (typeof body.active === 'boolean') user.active = body.active;
+  if (typeof body.unrestrictedOfficer === 'boolean') user.unrestrictedOfficer = body.unrestrictedOfficer;
+  let vaultPatch: { password?: string; pin?: string } | null = null;
   if (typeof body.password === 'string' && body.password.trim().length > 0) {
     if (body.password.length < 4) {
       res.status(400).json({ error: 'Kata sandi baru minimal 4 karakter (disarankan maks. 6 karakter).' });
@@ -5685,6 +5886,7 @@ app.put('/api/users/:id', requireRole('admin'), (req: AuthenticatedRequest, res:
     const { hash, salt } = hashPassword(body.password);
     user.passwordHash = hash;
     user.passwordSalt = salt;
+    vaultPatch = { ...(vaultPatch ?? {}), password: body.password };
   }
   if (typeof body.pin === 'string' && body.pin.trim().length > 0) {
     const cleanPin = body.pin.trim();
@@ -5695,13 +5897,39 @@ app.put('/api/users/:id', requireRole('admin'), (req: AuthenticatedRequest, res:
     const { hash, salt } = hashPassword(cleanPin);
     user.pinHash = hash;
     user.pinSalt = salt;
+    vaultPatch = { ...(vaultPatch ?? {}), pin: cleanPin };
+    // Sync linked staff PersonRecord PIN so Absen Mandiri Guru matches Data Pengguna/Petugas
+    if (user.personId) {
+      const linkedPerson = store.people.find((p) => p.id === user.personId);
+      if (linkedPerson) {
+        linkedPerson.pinHash = hash;
+        linkedPerson.pinSalt = salt;
+        linkedPerson.hasPin = true;
+      }
+    }
+  }
+  if (vaultPatch) {
+    user.credentialVaultEnc = sealUserCredentialVault(vaultPatch, user.credentialVaultEnc);
   }
   user.updatedAt = new Date().toISOString();
 
   saveStore(store, true);
+  appendAuditLog({
+    category: 'users',
+    action: 'Perbarui akun pengguna',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'user',
+    targetId: user.id,
+    targetName: `${user.name} (@${user.username})`,
+    detail: `Peran: ${user.role}${user.unrestrictedOfficer ? ' · Petugas Khusus' : ''}`,
+    status: 'ok',
+    ip: req.ip,
+  });
   broadcastDomainEvent('users_updated', { summary: `Akun ${user.username} diperbarui` });
   scheduleAutoSheetsSync(`Perbarui akun ${user.username}`);
-  res.json({ user: sanitizeUserForClient(user) });
+  res.json({ user: sanitizeUserForAdmin(user) });
 });
 
 app.get('/api/permissions/matrix', requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
@@ -5791,9 +6019,23 @@ app.post('/api/users/:id/reset-password', requireRole('admin'), (req: Authentica
   const { hash, salt } = hashPassword(newPassword);
   user.passwordHash = hash;
   user.passwordSalt = salt;
+  user.credentialVaultEnc = sealUserCredentialVault({ password: newPassword }, user.credentialVaultEnc);
   user.updatedAt = new Date().toISOString();
 
   saveStore(store, true);
+  appendAuditLog({
+    category: 'users',
+    action: 'Reset kata sandi',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'user',
+    targetId: user.id,
+    targetName: `${user.name} (@${user.username})`,
+    detail: 'Kata sandi diperbarui oleh Admin.',
+    status: 'warning',
+    ip: req.ip,
+  });
   broadcastDomainEvent('users_updated', { summary: `Kata sandi ${user.username} direset` });
   scheduleAutoSheetsSync(`Reset sandi ${user.username}`);
 
@@ -5810,7 +6052,7 @@ app.post('/api/users/:id/reset-password', requireRole('admin'), (req: Authentica
 
   res.json({
     ok: true,
-    user: sanitizeUserForClient(user),
+    user: sanitizeUserForAdmin(user),
     temporaryPassword: newPassword,
     shareText,
     waMeUrl,
@@ -5838,6 +6080,15 @@ app.post('/api/users/:id/pin', requireRole('admin'), (req: AuthenticatedRequest,
   const { hash, salt } = hashPassword(newPin);
   user.pinHash = hash;
   user.pinSalt = salt;
+  user.credentialVaultEnc = sealUserCredentialVault({ pin: newPin }, user.credentialVaultEnc);
+  if (user.personId) {
+    const linked = store.people.find((p) => p.id === user.personId);
+    if (linked) {
+      linked.pinHash = hash;
+      linked.pinSalt = salt;
+      linked.hasPin = true;
+    }
+  }
   user.updatedAt = new Date().toISOString();
 
   saveStore(store, true);
@@ -5857,7 +6108,7 @@ app.post('/api/users/:id/pin', requireRole('admin'), (req: AuthenticatedRequest,
 
   res.json({
     ok: true,
-    user: sanitizeUserForClient(user),
+    user: sanitizeUserForAdmin(user),
     pin: newPin,
     shareText,
     waMeUrl,
@@ -5891,19 +6142,20 @@ app.post('/api/users/:id/qr-login', requireRole('admin'), (req: AuthenticatedReq
   }
 
   const { rawToken, tokenHash } = generateQrLoginToken();
+  const qrPayload = formatQrLoginPayload(rawToken);
   const now = new Date().toISOString();
   user.qrLoginTokenHash = tokenHash;
   user.qrLoginUpdatedAt = now;
+  user.credentialVaultEnc = sealUserCredentialVault({ qrPayload }, user.credentialVaultEnc);
   user.updatedAt = now;
 
   saveStore(store, true);
   broadcastDomainEvent('users_updated', { summary: `Kartu QR login ${user.username} diperbarui` });
   scheduleAutoSheetsSync(`Perbarui QR login ${user.username}`);
 
-  const qrPayload = formatQrLoginPayload(rawToken);
   res.json({
     ok: true,
-    user: sanitizeUserForClient(user),
+    user: sanitizeUserForAdmin(user),
     qrPayload,
   });
 });
@@ -5945,8 +6197,267 @@ app.delete('/api/users/:id', requireRole('admin'), (req: AuthenticatedRequest, r
   }
   store.users.splice(idx, 1);
   saveStore(store, true);
+  appendAuditLog({
+    category: 'users',
+    action: 'Hapus akun pengguna',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'user',
+    targetId: target.id,
+    targetName: `${target.name} (@${target.username})`,
+    detail: `Peran: ${target.role}`,
+    status: 'warning',
+    ip: req.ip,
+  });
   broadcastDomainEvent('users_updated', { summary: `Akun ${target.username} dihapus` });
   scheduleAutoSheetsSync(`Hapus akun ${target.username}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/users/bulk-delete', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const ids = Array.isArray(req.body?.ids)
+    ? req.body.ids.map((v: unknown) => String(v).trim()).filter(Boolean)
+    : [];
+  if (ids.length === 0) {
+    res.status(400).json({ error: 'Pilih minimal satu akun pengguna untuk dihapus.' });
+    return;
+  }
+  const store = loadStore();
+  const idSet = new Set(ids);
+  const activeAdminsRemaining = store.users.filter(
+    (u) => u.role === 'admin' && u.active && !idSet.has(u.id)
+  ).length;
+  const deleted: string[] = [];
+  const skipped: string[] = [];
+  store.users = store.users.filter((u) => {
+    if (!idSet.has(u.id)) return true;
+    if (u.id === req.session?.userId) {
+      skipped.push(`${u.username} (akun aktif Anda)`);
+      return true;
+    }
+    if (u.role === 'admin' && activeAdminsRemaining === 0 && !hasEnvAdminPasscode()) {
+      skipped.push(`${u.username} (Admin terakhir)`);
+      return true;
+    }
+    deleted.push(u.username);
+    return false;
+  });
+  if (deleted.length > 0) {
+    saveStore(store, true);
+    appendAuditLog({
+      category: 'users',
+      action: `Hapus massal ${deleted.length} akun`,
+      actorId: req.session!.userId,
+      actorName: req.session!.name,
+      actorRole: req.session!.role,
+      detail: `Dihapus: ${deleted.slice(0, 12).join(', ')}${deleted.length > 12 ? '…' : ''}`,
+      status: 'warning',
+      ip: req.ip,
+    });
+    broadcastDomainEvent('users_updated', { summary: `${deleted.length} akun pengguna dihapus massal.` });
+  }
+  res.json({
+    ok: true,
+    deletedCount: deleted.length,
+    skipped,
+    message:
+      deleted.length > 0
+        ? `${deleted.length} akun pengguna berhasil dihapus.${skipped.length > 0 ? ` Dilewati: ${skipped.join(', ')}.` : ''}`
+        : `Tidak ada akun yang dihapus.${skipped.length > 0 ? ` (${skipped.join(', ')})` : ''}`,
+  });
+});
+
+// =========================================================
+// AUDIT LOG TERPUSAT (ADMIN ONLY)
+// =========================================================
+
+app.get('/api/audit-logs', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const logs = sanitizeAuditLogs(store.auditLogs ?? []);
+  const category = String(req.query?.category ?? 'all');
+  const status = String(req.query?.status ?? 'all');
+  const search = String(req.query?.search ?? '');
+  const dateFrom = String(req.query?.dateFrom ?? '');
+  const dateTo = String(req.query?.dateTo ?? '');
+  const filtered = filterAuditLogs(logs, {
+    category: category as import('./src/shared/types').AuditCategory | 'all',
+    status: status as import('./src/shared/types').AuditLogEntry['status'] | 'all',
+    search,
+    dateFrom,
+    dateTo,
+  });
+  res.json({
+    logs: filtered,
+    stats: summarizeAuditStats(logs),
+  });
+});
+
+app.get('/api/audit-logs/export', requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const logs = sanitizeAuditLogs(store.auditLogs ?? []);
+  const wb = XLSX.utils.book_new();
+  const rows = logs.map((l) => ({
+    ID: l.id,
+    Waktu_ISO: l.timestamp,
+    Kategori: AUDIT_CATEGORY_LABELS[l.category] ?? l.category,
+    Aktivitas: l.action,
+    Pelaku: l.actorName,
+    Peran: l.actorRole,
+    Sasaran: l.targetName || '-',
+    Status: l.status === 'ok' ? 'Berhasil' : l.status === 'warning' ? 'Peringatan' : 'Gagal / Ditolak',
+    Detail: l.detail,
+  }));
+  const ws = rows.length > 0 ? XLSX.utils.json_to_sheet(rows) : XLSX.utils.aoa_to_sheet([['ID', 'Waktu_ISO', 'Kategori', 'Aktivitas', 'Pelaku', 'Peran', 'Sasaran', 'Status', 'Detail']]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Log_Audit');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="log_audit_absensiqr.xlsx"');
+  res.send(buf);
+});
+
+// =========================================================
+// JADWAL MENGAJAR GURU & ACARA KHUSUS SEKOLAH
+// =========================================================
+
+app.get('/api/schedules', requireRole('admin', 'petugas', 'wali_kelas'), (req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const settings = loadSettings();
+  const today = getTodayDateString(new Date(), settings.timeZone);
+  const allSchedules = store.teacherSchedules ?? [];
+  const allOverrides = store.scheduleOverrides ?? [];
+  const isAdmin = req.session!.role === 'admin';
+  const myCheck = isTeacherRequiredOnDate({
+    teacher: {
+      userId: req.session!.userId,
+      personId: enrichSessionWithPermissions(req.session!, settings)?.personId,
+      name: req.session!.name,
+    },
+    dateStr: today,
+    schedules: allSchedules,
+    overrides: allOverrides,
+  });
+  res.json({
+    schedules: isAdmin
+      ? allSchedules
+      : allSchedules.filter(
+          (s) =>
+            s.userId === req.session!.userId ||
+            (s.teacherName && s.teacherName.toLowerCase() === req.session!.name.toLowerCase())
+        ),
+    overrides: allOverrides,
+    todayStatus: myCheck,
+    teachers: isAdmin
+      ? store.people.filter((p) => p.type === 'guru' && p.active).map(sanitizePersonForClient)
+      : [],
+    classes: listUniqueClasses(store.people),
+  });
+});
+
+app.post('/api/schedules', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const entry = sanitizeTeacherScheduleEntry((req.body ?? {}) as Record<string, unknown>);
+  if (!entry) {
+    res.status(400).json({ error: 'Nama guru dan kelas wajib diisi.' });
+    return;
+  }
+  const store = loadStore();
+  store.teacherSchedules = [...(store.teacherSchedules ?? []), entry];
+  saveStore(store, true);
+  appendAuditLog({
+    category: 'schedule',
+    action: 'Tambah jadwal mengajar guru',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule',
+    targetId: entry.id,
+    targetName: `${entry.teacherName} · ${entry.className}`,
+    detail: `${DAY_OF_WEEK_LABELS[entry.dayOfWeek]} ${entry.startTime}–${entry.endTime} (${entry.subject || 'Umum'})`,
+    status: 'ok',
+    ip: req.ip,
+  });
+  res.status(201).json({ ok: true, schedule: entry });
+});
+
+app.put('/api/schedules/:id', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const id = req.params.id;
+  const store = loadStore();
+  const list = store.teacherSchedules ?? [];
+  const idx = list.findIndex((s) => s.id === id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Jadwal tidak ditemukan.' });
+    return;
+  }
+  const updated = sanitizeTeacherScheduleEntry({ ...list[idx], ...(req.body ?? {}) }, id);
+  if (!updated) {
+    res.status(400).json({ error: 'Data jadwal tidak valid.' });
+    return;
+  }
+  list[idx] = updated;
+  store.teacherSchedules = list;
+  saveStore(store, true);
+  res.json({ ok: true, schedule: updated });
+});
+
+app.delete('/api/schedules/:id', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const id = req.params.id;
+  const store = loadStore();
+  const before = store.teacherSchedules ?? [];
+  store.teacherSchedules = before.filter((s) => s.id !== id);
+  saveStore(store, true);
+  res.json({ ok: true });
+});
+
+app.post('/api/schedule-overrides', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const ev = sanitizeScheduleOverrideEvent((req.body ?? {}) as Record<string, unknown>, req.session!.name);
+  if (!ev) {
+    res.status(400).json({ error: 'Tanggal (YYYY-MM-DD) dan judul acara khusus wajib diisi.' });
+    return;
+  }
+  const store = loadStore();
+  store.scheduleOverrides = [ev, ...(store.scheduleOverrides ?? [])];
+  saveStore(store, true);
+  appendAuditLog({
+    category: 'schedule',
+    action: `Acara khusus: ${ev.title}`,
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule_override',
+    targetId: ev.id,
+    targetName: ev.title,
+    detail: `${ev.date} · ${SCHEDULE_OVERRIDE_TYPE_LABELS[ev.type]}`,
+    status: 'ok',
+    ip: req.ip,
+  });
+  res.status(201).json({ ok: true, override: ev });
+});
+
+app.put('/api/schedule-overrides/:id', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const id = req.params.id;
+  const store = loadStore();
+  const list = store.scheduleOverrides ?? [];
+  const idx = list.findIndex((o) => o.id === id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Acara khusus tidak ditemukan.' });
+    return;
+  }
+  const updated = sanitizeScheduleOverrideEvent({ ...list[idx], ...(req.body ?? {}) }, req.session!.name, id);
+  if (!updated) {
+    res.status(400).json({ error: 'Data acara khusus tidak valid.' });
+    return;
+  }
+  list[idx] = updated;
+  store.scheduleOverrides = list;
+  saveStore(store, true);
+  res.json({ ok: true, override: updated });
+});
+
+app.delete('/api/schedule-overrides/:id', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const id = req.params.id;
+  const store = loadStore();
+  store.scheduleOverrides = (store.scheduleOverrides ?? []).filter((o) => o.id !== id);
+  saveStore(store, true);
   res.json({ ok: true });
 });
 

@@ -57,6 +57,7 @@ import {
   type QrVoiceLanguage,
   type TableDensity,
   type ThemeMode,
+  type ThemeScheduleMode,
   type UiStyle,
   type WaProvider,
 } from '../shared/types';
@@ -184,6 +185,9 @@ export function SettingsView({ initialSubTab }: { initialSubTab?: string }) {
         return {
           ...prev,
           themeMode: res.settings.themeMode,
+          themeScheduleMode: res.settings.themeScheduleMode,
+          themeDayStart: res.settings.themeDayStart,
+          themeNightStart: res.settings.themeNightStart,
           uiStyle: res.settings.uiStyle,
           uiScale: res.settings.uiScale,
           accentColor: res.settings.accentColor,
@@ -634,10 +638,13 @@ export function SettingsView({ initialSubTab }: { initialSubTab?: string }) {
                       type="button"
                       disabled={saving}
                       onClick={() =>
-                        void instantSave({ themeMode: mode }, `Mode ${mode === 'dark' ? 'Gelap' : 'Terang'}`)
+                        void instantSave(
+                          { themeMode: mode, themeScheduleMode: 'manual' },
+                          `Mode ${mode === 'dark' ? 'Gelap' : 'Terang'}`
+                        )
                       }
                       className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                        form.themeMode === mode
+                        (form.themeScheduleMode ?? 'manual') === 'manual' && form.themeMode === mode
                           ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-950 dark:text-white'
                           : 'text-slate-600 dark:text-slate-300'
                       }`}
@@ -645,6 +652,75 @@ export function SettingsView({ initialSubTab }: { initialSubTab?: string }) {
                       {mode === 'light' ? 'Terang' : 'Gelap'}
                     </button>
                   ))}
+                </div>
+                <div className="pt-1 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">Otomatisasi Tema</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {([
+                      { id: 'manual', label: 'Manual' },
+                      { id: 'system', label: 'Ikuti Perangkat' },
+                      { id: 'schedule', label: 'Jadwal Siang–Malam' },
+                    ] as Array<{ id: ThemeScheduleMode; label: string }>).map((opt) => {
+                      const active = (form.themeScheduleMode ?? 'manual') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            void instantSave(
+                              {
+                                themeScheduleMode: opt.id,
+                                themeDayStart: form.themeDayStart ?? '06:00',
+                                themeNightStart: form.themeNightStart ?? '18:00',
+                              },
+                              `Otomatisasi tema: ${opt.label}`
+                            )
+                          }
+                          className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? 'accent-border accent-soft-bg accent-text font-semibold'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(form.themeScheduleMode ?? 'manual') === 'schedule' && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <label className="text-[11px] text-slate-600 dark:text-slate-400">
+                        <span className="block mb-0.5 font-medium">Jam Terang</span>
+                        <input
+                          type="time"
+                          value={form.themeDayStart ?? '06:00'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((prev) => (prev ? { ...prev, themeDayStart: val } : prev));
+                            void instantSave({ themeScheduleMode: 'schedule', themeDayStart: val }, `Jam tema terang ${val}`);
+                          }}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                      </label>
+                      <label className="text-[11px] text-slate-600 dark:text-slate-400">
+                        <span className="block mb-0.5 font-medium">Jam Gelap</span>
+                        <input
+                          type="time"
+                          value={form.themeNightStart ?? '18:00'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((prev) => (prev ? { ...prev, themeNightStart: val } : prev));
+                            void instantSave({ themeScheduleMode: 'schedule', themeNightStart: val }, `Jam tema gelap ${val}`);
+                          }}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        />
+                      </label>
+                      <p className="col-span-2 text-[10px] text-slate-500 dark:text-slate-400">
+                        Mengikuti zona waktu {getTimeZoneShortLabel(form.timeZone)} ({form.timeZone}).
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
 

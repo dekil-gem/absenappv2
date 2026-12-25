@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  CalendarClock,
   CalendarDays,
   Clock,
   Cloud,
@@ -19,7 +20,9 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  ScrollText,
   Settings,
+  ShieldCheck,
   UserCheck,
   UserCog,
   Users,
@@ -28,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { AcademicCalendarView } from './AcademicCalendarView';
+import { AuditLogView } from './AuditLogView';
 import { CardsReportsView } from './CardsReportsView';
 import { DashboardView } from './DashboardView';
 import { DirectoryView } from './DirectoryView';
@@ -36,6 +40,7 @@ import { FeedbackView } from './FeedbackView';
 import { FinanceInquiriesView } from './FinanceInquiriesView';
 import { GuideView } from './GuideView';
 import { LeavesView } from './LeavesView';
+import { hasEffectivePermission } from '../shared/permissions';
 import { formatClockTime, isStaffSupervisionScope, sanitizeUiScale, UI_SCALE_OPTIONS } from '../shared/rules';
 import { usePortal } from './PortalContext';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -43,6 +48,7 @@ import { ScanView } from './ScanView';
 import { SettingsView } from './SettingsView';
 import { STAFF_PORTAL_LINKS, type StaffPortalPath } from './StaffPortalSwitcher';
 import { TeacherPortal } from './TeacherPortal';
+import { TeacherScheduleView } from './TeacherScheduleView';
 import { UsersView } from './UsersView';
 import { WhatsAppView } from './WhatsAppView';
 
@@ -61,9 +67,12 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'leaves', label: 'Izin & Sakit', icon: FileCheck2, roles: ['admin', 'petugas', 'wali_kelas'] },
   { id: 'cards', label: 'Kartu & PDF', icon: CreditCard, roles: ['admin', 'petugas', 'wali_kelas'] },
   { id: 'calendar', label: 'Kalender Pendidikan', icon: CalendarDays, roles: ['admin', 'petugas', 'wali_kelas'] },
+  { id: 'schedules', label: 'Jadwal Guru', icon: CalendarClock, roles: ['admin'] },
   { id: 'excel', label: 'Excel & Sheets', icon: FileSpreadsheet, roles: ['admin'] },
   { id: 'wa', label: 'WhatsApp', icon: MessageSquare, roles: ['admin'] },
   { id: 'users', label: 'Pengguna', icon: UserCog, roles: ['admin'] },
+  { id: 'permissions', label: 'Hak Akses', icon: ShieldCheck, roles: ['admin'] },
+  { id: 'audit', label: 'Log Audit', icon: ScrollText, roles: ['admin'] },
   { id: 'finance', label: 'Pesan Bendahara', icon: Wallet, roles: ['admin', 'wali_kelas'] },
   { id: 'guide', label: 'Panduan Awal', icon: BookOpen, roles: ['admin'] },
   { id: 'feedback', label: 'Saran & Masukan', icon: MessageSquarePlus, roles: ['admin', 'petugas', 'wali_kelas'] },
@@ -133,10 +142,14 @@ export function AppShell({
     effectiveRole === 'wali_kelas' && isStaffSupervisionScope(session?.assignedClass);
   const canAccessFinance = effectiveRole === 'admin' || isStaffSupervision;
 
+  const roleMatrix = (staffSettings ?? publicSettings).rolePermissions;
+  const canScanQr = effectiveRole === 'admin' || hasEffectivePermission(session, 'scanQr', roleMatrix);
+
   const visibleItems = NAV_ITEMS.filter(
     (item) =>
       item.roles.includes(effectiveRole) &&
-      (item.id !== 'finance' || canAccessFinance)
+      (item.id !== 'finance' || canAccessFinance) &&
+      (item.id !== 'scan' || canScanQr)
   ).map((item) => {
     if (item.id === 'cards' && effectiveRole === 'wali_kelas') {
       return { ...item, label: 'Laporan PDF' };
@@ -150,6 +163,9 @@ export function AppShell({
             ? `Siswa ${session.assignedClass}`
             : 'Data Siswa',
       };
+    }
+    if (item.id === 'directory' && effectiveRole === 'petugas') {
+      return { ...item, label: 'Data Siswa & Kelas' };
     }
     return item;
   });
@@ -639,15 +655,20 @@ export function AppShell({
         <main className="app-shell-main relative flex-1 p-3 sm:p-5 lg:p-6 pb-24 md:pb-6 lg:pb-8 overflow-y-auto">
           <div className="app-shell-content relative z-10">
             {currentTab === 'dashboard' && <DashboardView onJumpTab={(t) => jumpTo(t)} />}
-            {currentTab === 'scan' && <ScanView />}
+            {currentTab === 'scan' && canScanQr && <ScanView />}
             {currentTab === 'self' && <TeacherPortal onNavigate={onNavigate} embedded />}
             {currentTab === 'directory' && <DirectoryView />}
             {currentTab === 'leaves' && <LeavesView key={`leaves-${subTabNonce}`} initialSubTab={activeSubTab} />}
             {currentTab === 'cards' && <CardsReportsView key={`cards-${subTabNonce}`} initialSubTab={activeSubTab} />}
             {currentTab === 'calendar' && <AcademicCalendarView />}
+            {currentTab === 'schedules' && effectiveRole === 'admin' && <TeacherScheduleView />}
             {currentTab === 'excel' && effectiveRole === 'admin' && <ExcelSheetsView />}
             {currentTab === 'wa' && effectiveRole === 'admin' && <WhatsAppView key={`wa-${subTabNonce}`} initialSubTab={activeSubTab} />}
             {currentTab === 'users' && effectiveRole === 'admin' && <UsersView key={`users-${subTabNonce}`} initialSubTab={activeSubTab} />}
+            {currentTab === 'permissions' && effectiveRole === 'admin' && (
+              <UsersView key={`permissions-${subTabNonce}`} initialSubTab="roles" />
+            )}
+            {currentTab === 'audit' && effectiveRole === 'admin' && <AuditLogView />}
             {currentTab === 'finance' && canAccessFinance && (
               <FinanceInquiriesView onJumpSettings={effectiveRole === 'admin' ? () => jumpTo('settings', 'identity') : undefined} />
             )}

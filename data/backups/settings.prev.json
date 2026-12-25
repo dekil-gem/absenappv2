@@ -1,0 +1,353 @@
+{
+  "foundationName": "Yayasan Pondok Pesantren Baitulhikmah Haurkuning",
+  "schoolName": "MA BAITULHIKMAH",
+  "schoolAddress": "Haurkuning RT 03 RW 01 Desa Mandalaguna Kec. Salopa Kab. Tasikmalaya 46192",
+  "npsn": "20276774",
+  "nsm": "131232060019",
+  "schoolEmail": "mabaitulhikmah@gmail.com",
+  "academicYear": "2026/2027",
+  "principalName": "H. Agung M Fahmi, S.T.MM",
+  "principalNip": "-",
+  "counselorName": "Guru BP / BK MA Baitulhikmah",
+  "counselorPhone": "",
+  "counselorContacts": [
+    {
+      "level": "X",
+      "label": "Tingkat X (Kelas 10)",
+      "name": "Guru BP-BK Kelas X",
+      "phone": ""
+    },
+    {
+      "level": "XI",
+      "label": "Tingkat XI (Kelas 11)",
+      "name": "Guru BP-BK Kelas XI",
+      "phone": ""
+    },
+    {
+      "level": "XII",
+      "label": "Tingkat XII (Kelas 12)",
+      "name": "Guru BP-BK Kelas XII",
+      "phone": ""
+    }
+  ],
+  "treasurerName": "Bendahara MA Baitulhikmah",
+  "treasurerPhone": "",
+  "treasurerNote": "",
+  "treasurerContacts": [
+    {
+      "level": "X",
+      "label": "Tingkat X (Kelas 10)",
+      "name": "Ade Rohmatul Umah",
+      "phone": "085294950012"
+    },
+    {
+      "level": "XI",
+      "label": "Tingkat XI (Kelas 11)",
+      "name": "Mega Laelasari",
+      "phone": "082136592747"
+    },
+    {
+      "level": "XII",
+      "label": "Tingkat XII (Kelas 12)",
+      "name": "Syifa Khofifatun Nisa",
+      "phone": "085624455941"
+    }
+  ],
+  "checkInStart": "13:00",
+  "checkInLate": "13:30",
+  "checkOutStart": "16:45",
+  "timeZone": "Asia/Jakarta",
+  "lessonSessions": [
+    {
+      "id": "jam_1_2",
+      "shortLabel": "Jam 1–2",
+      "startTime": "13:00",
+      "endTime": "14:00"
+    },
+    {
+      "id": "jam_3_4",
+      "shortLabel": "Jam 3–4",
+      "startTime": "14:00",
+      "endTime": "15:00"
+    },
+    {
+      "id": "jam_5_6",
+      "shortLabel": "Jam 5–6",
+      "startTime": "15:30",
+      "endTime": "16:45"
+    },
+    {
+      "id": "jam_7_8",
+      "shortLabel": "Lembur",
+      "startTime": "17:00",
+      "endTime": "12:00"
+    }
+  ],
+  "effectiveDays": [
+    6,
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "calendarEvents": [
+    {
+      "id": "cal-2026-08-17",
+      "title": "HUT Kemerdekaan RI ke-81",
+      "startDate": "2026-08-17",
+      "endDate": "2026-08-17",
+      "category": "libur_nasional",
+      "note": "Upacara bendera / libur nasional"
+    },
+    {
+      "id": "cal-2026-08-25",
+      "title": "Maulid Nabi Muhammad SAW",
+      "startDate": "2026-08-25",
+      "endDate": "2026-08-25",
+      "category": "libur_nasional",
+      "note": "Perkiraan hari besar Islam (sesuai SKB)"
+    },
+    {
+      "id": "cal-2026-12-07",
+      "title": "Sumatif Akhir Semester (SAS) Ganjil",
+      "startDate": "2026-12-07",
+      "endDate": "2026-12-12",
+      "category": "ujian",
+      "note": "Pelaksanaan penilaian akhir semester ganjil"
+    },
+    {
+      "id": "cal-2026-12-21",
+      "title": "Libur Semester Ganjil",
+      "startDate": "2026-12-21",
+      "endDate": "2027-01-02",
+      "category": "libur_madrasah",
+      "note": "Libur akhir semester ganjil TA 2026/2027"
+    },
+    {
+      "id": "cal-2026-12-25",
+      "title": "Hari Raya Natal",
+      "startDate": "2026-12-25",
+      "endDate": "2026-12-25",
+      "category": "libur_nasional",
+      "note": "Libur nasional"
+    },
+    {
+      "id": "cal-2027-01-01",
+      "title": "Tahun Baru Masehi 2027",
+      "startDate": "2027-01-01",
+      "endDate": "2027-01-01",
+      "category": "libur_nasional",
+      "note": "Libur nasional"
+    },
+    {
+      "id": "cal-2027-01-05",
+      "title": "Isra Mi’raj Nabi Muhammad SAW",
+      "startDate": "2027-01-05",
+      "endDate": "2027-01-05",
+      "category": "libur_nasional",
+      "note": "Perkiraan hari besar Islam (sesuai SKB)"
+    },
+    {
+      "id": "cal-2027-03-10",
+      "title": "Libur Hari Raya Idul Fitri 1448 H",
+      "startDate": "2027-03-08",
+      "endDate": "2027-03-17",
+      "category": "libur_madrasah",
+      "note": "Sesuaikan dengan SKB & edaran Kemenag terbaru"
+    },
+    {
+      "id": "cal-2027-05-01",
+      "title": "Hari Buruh Internasional",
+      "startDate": "2027-05-01",
+      "endDate": "2027-05-01",
+      "category": "libur_nasional",
+      "note": "Libur nasional"
+    },
+    {
+      "id": "cal-2027-05-17",
+      "title": "Hari Raya Idul Adha 1448 H",
+      "startDate": "2027-05-17",
+      "endDate": "2027-05-17",
+      "category": "libur_nasional",
+      "note": "Perkiraan hari besar Islam (sesuai SKB)"
+    },
+    {
+      "id": "cal-2027-06-21",
+      "title": "Libur Kenaikan Kelas",
+      "startDate": "2027-06-21",
+      "endDate": "2027-07-10",
+      "category": "libur_madrasah",
+      "note": "Libur akhir tahun ajaran 2026/2027"
+    }
+  ],
+  "qrSoundEnabled": true,
+  "qrVoiceEnabled": true,
+  "qrVoiceGender": "female",
+  "qrVoiceLanguage": "id",
+  "qrVoiceName": "",
+  "qrVoicePitch": 0,
+  "qrSuccessTemplate": "Terima kasih, {nama}. Presensi {status} berhasil dicatat.",
+  "qrCheckOutTemplate": "Hati-hati di jalan, {nama}. Presensi pulang berhasil dicatat.",
+  "qrDuplicateTemplate": "Maaf, {nama} sudah tercatat {status} pada sesi {sesi}.",
+  "qrErrorTemplate": "Maaf, kartu QR tidak dikenali. Silakan coba lagi.",
+  "themeMode": "light",
+  "uiStyle": "modern",
+  "uiScale": 1,
+  "accentColor": "emerald",
+  "tableDensity": "normal",
+  "syncIntervalSec": 15,
+  "headerUseFullImage": true,
+  "dashboardBgOpacity": 14,
+  "cardTheme": "emerald_gold",
+  "cardBgOpacity": 90,
+  "cardDesigns": {
+    "siswa": {
+      "bgUrl": "/assets/card_bg_madrasah.jpg",
+      "theme": "emerald_gold",
+      "bgOpacity": 90,
+      "layout": "stacked_wide",
+      "portraitAlign": "center",
+      "cardTitle": "KARTU IDENTITAS SISWA",
+      "badgeLabel": "SISWA",
+      "motto": "Disiplin · Cerdas · Berakhlakul Karimah",
+      "showPhoto": true,
+      "showCode": true,
+      "showClass": true,
+      "showSubject": false,
+      "showGender": true,
+      "showAcademicYear": true,
+      "showFooter": true,
+      "footerText": "",
+      "backTitle": "TATA TERTIB & PENGESAHAN KARTU",
+      "rules": [
+        "Wajib dibawa setiap hari untuk scan absensi masuk dan pulang.",
+        "Jaga kode QR tetap bersih, rata, dan tidak terlipat.",
+        "Dilarang meminjamkan kartu kepada pihak lain.",
+        "Jika menemukan kartu ini, mohon kembalikan ke kantor madrasah."
+      ],
+      "returnNote": "Kartu ini adalah milik resmi madrasah untuk presensi harian.",
+      "showAddress": true,
+      "showSchedule": true,
+      "showHomeroom": true,
+      "showSignature": true,
+      "showPrincipalNip": false,
+      "signatureTitle": "Kepala Madrasah,"
+    },
+    "guru": {
+      "bgUrl": "/assets/card_bg_navy_gold.jpg",
+      "theme": "navy_gold",
+      "bgOpacity": 90,
+      "layout": "side_by_side",
+      "portraitAlign": "left",
+      "cardTitle": "KARTU IDENTITAS GURU & STAF",
+      "badgeLabel": "GURU",
+      "motto": "Pendidik Teladan · Profesional · Amanah",
+      "showPhoto": true,
+      "showCode": true,
+      "showClass": true,
+      "showSubject": true,
+      "showGender": false,
+      "showAcademicYear": true,
+      "showFooter": true,
+      "footerText": "",
+      "backTitle": "KETENTUAN & PENGESAHAN PENDIDIK",
+      "rules": [
+        "Digunakan sebagai identitas resmi & presensi kehadiran harian.",
+        "Jaga kode QR agar tetap terbaca jelas oleh pemindai.",
+        "Dilarang memindahtangankan kartu kepada pihak lain.",
+        "Jika ditemukan, mohon kembalikan ke kantor Tata Usaha."
+      ],
+      "returnNote": "Diterbitkan resmi oleh pimpinan madrasah.",
+      "showAddress": true,
+      "showSchedule": true,
+      "showHomeroom": false,
+      "showSignature": true,
+      "showPrincipalNip": false,
+      "signatureTitle": "Kepala Madrasah,"
+    }
+  },
+  "assets": {
+    "logoUrl": "/assets/aistudio/images_6148a00a.png",
+    "cardBgUrl": "/assets/card_bg_madrasah.jpg",
+    "signatureUrl": "/assets/aistudio/TTD_Kepala_Madrasah_d96e9f38.png",
+    "headerBgUrl": "/assets/aistudio/KOP_SURAT_ad60df8b.jpeg",
+    "dashboardBgUrl": "/assets/aistudio/Latar_Dasbor_83e5d529.jpg",
+    "homeHeroUrl": "/assets/aistudio/Foto_Halaman_Awal_9d6eaa48.webp"
+  },
+  "appsScriptWebhookUrl": "https://script.google.com/macros/s/AKfycbxl7nXT19EuWKafKHHNQW7_TMpxShaviMB8bF5QbsYIPnx5RcM5QfiLcd_lEhpTwXNoLA/exec",
+  "sheetsSpreadsheetUrl": "https://docs.google.com/spreadsheets/d/1Vc-qJ7yUKzqw3r3IJXapJ4siO2t5mBfVUHRn6eLXvps/edit",
+  "sheetsAutoSync": true,
+  "sheetsSyncMode": "read_only",
+  "sheetsProtectFormat": true,
+  "sheetsLivePullEnabled": false,
+  "sheetsLivePullIntervalSec": 60,
+  "sheetsPullScopes": {
+    "siswa": true,
+    "guru": true,
+    "tendik": true,
+    "absensi": true,
+    "izinSakit": true,
+    "pengguna": true,
+    "pengaturan": true
+  },
+  "sheetsLastPullAt": "2026-12-25T10:33:04.138Z",
+  "sheetsLastPullOk": true,
+  "sheetsLastPullMessage": "Read-Only Sync berhasil dari \"db_absenqr\" (Siswa 898, Guru 53, Tendik 8, Absensi 0 · +19/52 direktori, +0 absensi).",
+  "sheetsLastPullSummary": {
+    "siswa": 898,
+    "guru": 53,
+    "tendik": 8,
+    "absensi": 0,
+    "izinSakit": 0,
+    "pengguna": 0,
+    "pengaturan": 0
+  },
+  "sheetsSecret": "",
+  "sheetsLastTestAt": "2026-12-21T12:03:56.554Z",
+  "sheetsLastTestOk": true,
+  "sheetsLastTestMessage": "Terhubung ke db_absenqr (11 tab).",
+  "sheetsLastSyncAt": "2026-12-22T07:04:27.020Z",
+  "sheetsLastSyncOk": true,
+  "sheetsLastSyncMessage": "Berhasil mengirim seluruh data (1070 baris dalam 11 tab) ke \"db_absenqr\" (6806 ms).",
+  "sheetsLastSyncCounts": {
+    "ringkasan": 1,
+    "siswa": 879,
+    "guru": 53,
+    "tendik": 8,
+    "absensi": 0,
+    "izinSakit": 0,
+    "rekapKelas": 21,
+    "kalender": 11,
+    "pengguna": 54,
+    "logWa": 0,
+    "pengaturan": 43
+  },
+  "sheetsDriveAutoArchive": false,
+  "sheetsDriveFolderName": "Arsip AbsensiQR MA BAITULHIKMAH",
+  "sheetsDriveFolderUrl": "",
+  "sheetsLastArchiveAt": "",
+  "sheetsLastArchiveUrl": "",
+  "sheetsDailyArchives": [],
+  "autoBackupEnabled": true,
+  "autoBackupTarget": "local_and_drive",
+  "autoBackupFrequency": "daily",
+  "autoBackupTime": "22:00",
+  "autoBackupRetentionCount": 14,
+  "autoBackupLastRunAt": "",
+  "autoBackupLastRunOk": null,
+  "autoBackupLastRunMessage": "",
+  "autoBackupNextRunAt": "2026-12-25T15:00:00.000Z",
+  "waProvider": "fonnte",
+  "waApiUrl": "https://api.fonnte.com/send",
+  "waToken": "",
+  "waAutoSendScan": false,
+  "waAutoSendLeave": false,
+  "waAutoSendAlpha": false,
+  "alphaMode": "auto_after_checkout",
+  "watchlistAlphaThreshold": 2,
+  "watchlistLateThreshold": 3,
+  "watchlistWindowDays": 30,
+  "updatedAt": "2026-12-25T10:33:04.801Z",
+  "version": 18
+}

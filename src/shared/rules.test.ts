@@ -241,13 +241,13 @@ test('resolveTreasurerForClass routes Kelas X, XI, and XII to configured Bendaha
     treasurerPhone: '',
     treasurerContacts: DEFAULT_TREASURER_CONTACTS,
   };
-  assert.equal(resolveTreasurerForClass('10 IPA 1', settings).name, 'Ade Rohmatul Umah');
-  assert.equal(resolveTreasurerForClass('X IPS 1', settings).phone, '085294950012');
-  assert.equal(resolveTreasurerForClass('11 IPA 2', settings).name, 'Mega Laelasari');
-  assert.equal(resolveTreasurerForClass('XI Agama', settings).phone, '082136592747');
+  assert.equal(resolveTreasurerForClass('10 IPA 1', settings).name, 'Mega Laelasari');
+  assert.equal(resolveTreasurerForClass('X IPS 1', settings).phone, '082136592747');
+  assert.equal(resolveTreasurerForClass('11 IPA 2', settings).name, 'Ade Rohmatul Umah');
+  assert.equal(resolveTreasurerForClass('XI Agama', settings).phone, '085294950012');
   assert.equal(resolveTreasurerForClass('12 IPS 1', settings).name, 'Syifa Khofifatun Nisa');
   assert.equal(resolveTreasurerForClass('XII IPA 1', settings).phone, '085624455941');
-  assert.equal(resolveTreasurerForClass('XII IPA 1', settings, 'X').name, 'Ade Rohmatul Umah');
+  assert.equal(resolveTreasurerForClass('XII IPA 1', settings, 'X').name, 'Mega Laelasari');
 });
 
 test('matchesAssignedScope supports Wali Kelas and KTU/Kepala Madrasah scopes', () => {

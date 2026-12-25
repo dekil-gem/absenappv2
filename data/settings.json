@@ -14,20 +14,20 @@
     {
       "level": "X",
       "label": "Tingkat X (Kelas 10)",
-      "name": "Guru BP-BK Kelas X",
-      "phone": ""
+      "name": "Ajay Sanjaya, S.H.I",
+      "phone": "085251663662"
     },
     {
       "level": "XI",
       "label": "Tingkat XI (Kelas 11)",
-      "name": "Guru BP-BK Kelas XI",
-      "phone": ""
+      "name": "Muhtasid, S.Pd",
+      "phone": "085351060407"
     },
     {
       "level": "XII",
       "label": "Tingkat XII (Kelas 12)",
-      "name": "Guru BP-BK Kelas XII",
-      "phone": ""
+      "name": "Ahmad Al Hafizh, S.Pd",
+      "phone": "082217066126"
     }
   ],
   "treasurerName": "Bendahara MA Baitulhikmah",
@@ -37,14 +37,14 @@
     {
       "level": "X",
       "label": "Tingkat X (Kelas 10)",
-      "name": "Ade Rohmatul Umah",
-      "phone": "085294950012"
+      "name": "Mega Laelasari",
+      "phone": "082136592747"
     },
     {
       "level": "XI",
       "label": "Tingkat XI (Kelas 11)",
-      "name": "Mega Laelasari",
-      "phone": "082136592747"
+      "name": "Ade Rohmatul Umah",
+      "phone": "085294950012"
     },
     {
       "level": "XII",
@@ -278,6 +278,31 @@
   "appsScriptWebhookUrl": "https://script.google.com/macros/s/AKfycbxl7nXT19EuWKafKHHNQW7_TMpxShaviMB8bF5QbsYIPnx5RcM5QfiLcd_lEhpTwXNoLA/exec",
   "sheetsSpreadsheetUrl": "https://docs.google.com/spreadsheets/d/1Vc-qJ7yUKzqw3r3IJXapJ4siO2t5mBfVUHRn6eLXvps/edit",
   "sheetsAutoSync": true,
+  "sheetsSyncMode": "read_only",
+  "sheetsProtectFormat": true,
+  "sheetsLivePullEnabled": false,
+  "sheetsLivePullIntervalSec": 60,
+  "sheetsPullScopes": {
+    "siswa": true,
+    "guru": true,
+    "tendik": true,
+    "absensi": true,
+    "izinSakit": true,
+    "pengguna": true,
+    "pengaturan": true
+  },
+  "sheetsLastPullAt": "2026-12-25T10:33:04.138Z",
+  "sheetsLastPullOk": true,
+  "sheetsLastPullMessage": "Read-Only Sync berhasil dari \"db_absenqr\" (Siswa 898, Guru 53, Tendik 8, Absensi 0 · +19/52 direktori, +0 absensi).",
+  "sheetsLastPullSummary": {
+    "siswa": 898,
+    "guru": 53,
+    "tendik": 8,
+    "absensi": 0,
+    "izinSakit": 0,
+    "pengguna": 0,
+    "pengaturan": 0
+  },
   "sheetsSecret": "",
   "sheetsLastTestAt": "2026-12-21T12:03:56.554Z",
   "sheetsLastTestOk": true,
@@ -304,6 +329,15 @@
   "sheetsLastArchiveAt": "",
   "sheetsLastArchiveUrl": "",
   "sheetsDailyArchives": [],
+  "autoBackupEnabled": true,
+  "autoBackupTarget": "local_and_drive",
+  "autoBackupFrequency": "daily",
+  "autoBackupTime": "22:00",
+  "autoBackupRetentionCount": 14,
+  "autoBackupLastRunAt": "",
+  "autoBackupLastRunOk": null,
+  "autoBackupLastRunMessage": "",
+  "autoBackupNextRunAt": "2026-12-25T15:00:00.000Z",
   "waProvider": "fonnte",
   "waApiUrl": "https://api.fonnte.com/send",
   "waToken": "",
@@ -314,6 +348,47 @@
   "watchlistAlphaThreshold": 2,
   "watchlistLateThreshold": 3,
   "watchlistWindowDays": 30,
-  "updatedAt": "2026-12-22T10:35:43.044Z",
-  "version": 14
+  "updatedAt": "2026-12-25T10:33:45.560Z",
+  "version": 19,
+  "themeScheduleMode": "manual",
+  "themeDayStart": "06:00",
+  "themeNightStart": "18:00",
+  "rolePermissions": {
+    "petugas_piket": {
+      "scanQr": true,
+      "manualAttendance": true,
+      "markAlpha": true,
+      "reviewLeaves": true,
+      "manageStudents": true,
+      "bulkPhotos": true,
+      "printQrCards": true,
+      "exportReports": true,
+      "sendWaReminders": false,
+      "viewAllClasses": true
+    },
+    "wali_kelas": {
+      "scanQr": false,
+      "manualAttendance": false,
+      "markAlpha": false,
+      "reviewLeaves": true,
+      "manageStudents": false,
+      "bulkPhotos": false,
+      "printQrCards": false,
+      "exportReports": true,
+      "sendWaReminders": true,
+      "viewAllClasses": false
+    },
+    "guru_mapel": {
+      "scanQr": true,
+      "manualAttendance": true,
+      "markAlpha": false,
+      "reviewLeaves": false,
+      "manageStudents": false,
+      "bulkPhotos": true,
+      "printQrCards": true,
+      "exportReports": true,
+      "sendWaReminders": false,
+      "viewAllClasses": true
+    }
+  }
 }

@@ -36,6 +36,7 @@ import {
   sanitizePermissionProfileInput,
   sanitizeRolePermissionsMatrix,
 } from './permissions';
+import { sanitizeHHmm, sanitizeThemeScheduleMode } from './schedules';
 
 export const TEACHER_UNIT_NAME = 'Dewan Guru';
 export const TENDIK_UNIT_NAME = 'Staf TU / Tendik';
@@ -324,9 +325,9 @@ export function matchesAssignedScope(
 }
 
 export const DEFAULT_COUNSELOR_CONTACTS: CounselorContact[] = [
-  { level: 'X', label: 'Tingkat X (Kelas 10)', name: 'Guru BP-BK Kelas X', phone: '' },
-  { level: 'XI', label: 'Tingkat XI (Kelas 11)', name: 'Guru BP-BK Kelas XI', phone: '' },
-  { level: 'XII', label: 'Tingkat XII (Kelas 12)', name: 'Guru BP-BK Kelas XII', phone: '' },
+  { level: 'X', label: 'Tingkat X (Kelas 10)', name: 'Ajay Sanjaya, S.H.I', phone: '085251663662' },
+  { level: 'XI', label: 'Tingkat XI (Kelas 11)', name: 'Muhtasid, S.Pd', phone: '085351060407' },
+  { level: 'XII', label: 'Tingkat XII (Kelas 12)', name: 'Ahmad Al Hafizh, S.Pd', phone: '082217066126' },
 ];
 
 export function sanitizeCounselorContacts(raw: unknown): CounselorContact[] {
@@ -392,8 +393,8 @@ export function resolveCounselorForClass(
 }
 
 export const DEFAULT_TREASURER_CONTACTS: CounselorContact[] = [
-  { level: 'X', label: 'Tingkat X (Kelas 10)', name: 'Ade Rohmatul Umah', phone: '085294950012' },
-  { level: 'XI', label: 'Tingkat XI (Kelas 11)', name: 'Mega Laelasari', phone: '082136592747' },
+  { level: 'X', label: 'Tingkat X (Kelas 10)', name: 'Mega Laelasari', phone: '082136592747' },
+  { level: 'XI', label: 'Tingkat XI (Kelas 11)', name: 'Ade Rohmatul Umah', phone: '085294950012' },
   { level: 'XII', label: 'Tingkat XII (Kelas 12)', name: 'Syifa Khofifatun Nisa', phone: '085624455941' },
 ];
 
@@ -849,6 +850,9 @@ export function sanitizeSettingsForPublic(settings: ServerSettings): PublicSetti
         ? settings.qrErrorTemplate.trim()
         : 'Maaf, kartu QR tidak dikenali. Silakan coba lagi.',
     themeMode: settings.themeMode,
+    themeScheduleMode: sanitizeThemeScheduleMode(settings.themeScheduleMode),
+    themeDayStart: sanitizeHHmm(settings.themeDayStart, '06:00'),
+    themeNightStart: sanitizeHHmm(settings.themeNightStart, '18:00'),
     uiStyle:
       settings.uiStyle === 'classic' ||
       settings.uiStyle === 'modern' ||
@@ -984,6 +988,7 @@ export function sanitizeUserForClient(user: ServerUser): ClientUser {
     personId: user.personId ?? '',
     permissionProfile: sanitizePermissionProfileInput(user.permissionProfile),
     permissionOverrides: sanitizePermissionOverrides(user.permissionOverrides),
+    unrestrictedOfficer: Boolean(user.unrestrictedOfficer),
     phone: user.phone,
     hasPassword: Boolean(user.passwordHash && user.passwordSalt),
     hasPin: Boolean(user.pinHash && user.pinSalt),
@@ -1528,6 +1533,18 @@ export function mergeRestoredSettings(
         ? incoming.qrErrorTemplate.trim().slice(0, 220)
         : (current.qrErrorTemplate ?? 'Maaf, kartu QR tidak dikenali. Silakan coba lagi.'),
     themeMode: safeTheme,
+    themeScheduleMode:
+      incoming.themeScheduleMode !== undefined
+        ? sanitizeThemeScheduleMode(incoming.themeScheduleMode)
+        : sanitizeThemeScheduleMode(current.themeScheduleMode),
+    themeDayStart:
+      incoming.themeDayStart !== undefined
+        ? sanitizeHHmm(incoming.themeDayStart, '06:00')
+        : sanitizeHHmm(current.themeDayStart, '06:00'),
+    themeNightStart:
+      incoming.themeNightStart !== undefined
+        ? sanitizeHHmm(incoming.themeNightStart, '18:00')
+        : sanitizeHHmm(current.themeNightStart, '18:00'),
     uiStyle: safeUiStyle,
     uiScale:
       incoming.uiScale !== undefined

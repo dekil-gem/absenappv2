@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-25T10:33:04.818Z",
+  "storeSha256": "3f0d1ec8038775cd2d050914ae64b10666807fc4b8f7e4315e99ca0d485925da",
+  "settingsSha256": "dce8e447e0609d9aa16022d683addc944676f71c8a4fdb55599b596d8fe0d454",
+  "counts": {
+    "people": 959,
+    "siswa": 898,
+    "guru": 53,
+    "tendik": 8,
+    "attendance": 41,
+    "leaves": 0,
+    "users": 65,
+    "waLogs": 0
+  }
+}

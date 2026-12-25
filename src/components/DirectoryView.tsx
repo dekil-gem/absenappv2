@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent 
 import { apiDownloadFile, apiFetch, readFileAsDataUrl } from '../lib/api';
 import { compressCardPhotoFile, isCustomPhotoUrl } from '../lib/photoUtils';
 import { generateQrDataUrl } from '../lib/qr';
+import { hasEffectivePermission } from '../shared/permissions';
 import {
   getDefaultClassNameForType,
   getPersonCodeLabel,
@@ -48,7 +49,7 @@ export function DirectoryView() {
   const isClassOnlyWali = isWali && !isStaffScope;
   const assignedScope = session?.assignedClass ?? '';
 
-  const canDirectEdit = isAdmin || session?.role === 'petugas';
+  const canDirectEdit = isAdmin || hasEffectivePermission(session, 'manageStudents', staffSettings?.rolePermissions);
   const canDirectDelete = isAdmin;
   const canEdit = canDirectEdit || isWali;
   const canDelete = canDirectDelete || isWali;

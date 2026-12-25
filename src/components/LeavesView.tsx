@@ -2,7 +2,8 @@ import { AlertTriangle, Check, CheckCheck, FileImage, Plus, Upload, X } from 'lu
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { apiFetch, readFileAsDataUrl } from '../lib/api';
 import { analyzeLeaveConflicts } from '../shared/approvals';
-import { getTodayDateString, isStaffSupervisionScope } from '../shared/rules';
+import { hasEffectivePermission } from '../shared/permissions';
+import { getTodayDateString } from '../shared/rules';
 import type { LeaveRequest, LeaveStatus, LeaveType } from '../shared/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PaginationBar } from './PaginationBar';
@@ -11,11 +12,10 @@ import { usePortal } from './PortalContext';
 const LEAVE_PAGE_SIZES = [10, 15, 25, 50, 0] as const;
 
 export function LeavesView({ initialSubTab }: { initialSubTab?: string }) {
-  const { leaves, attendance, people, session, toast, refreshBootstrap } = usePortal();
+  const { leaves, attendance, people, session, staffSettings, toast, refreshBootstrap } = usePortal();
   const canReview =
     session?.role === 'admin' ||
-    session?.role === 'petugas' ||
-    (session?.role === 'wali_kelas' && isStaffSupervisionScope(session.assignedClass));
+    hasEffectivePermission(session, 'reviewLeaves', staffSettings?.rolePermissions);
   const [statusFilter, setStatusFilter] = useState<'all' | LeaveStatus | 'conflict' | 'summary'>(
     initialSubTab === 'Menunggu' || initialSubTab === 'Disetujui' || initialSubTab === 'Ditolak' || initialSubTab === 'summary'
       ? initialSubTab

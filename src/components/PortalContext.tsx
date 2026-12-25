@@ -26,6 +26,7 @@ import {
   sanitizeUiScale,
   setActiveTimeZone,
 } from '../shared/rules';
+import { resolveEffectiveThemeMode, sanitizeHHmm, sanitizeThemeScheduleMode } from '../shared/schedules';
 import {
   ACCENT_PRESETS,
   type AttendanceRecord,
@@ -89,12 +90,32 @@ interface PortalContextValue {
 
 const PortalContext = createContext<PortalContextValue | null>(null);
 
+function readSystemPrefersDark(): boolean {
+  try {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  } catch {
+    return false;
+  }
+}
+
 function applyThemeToDocument(
-  settings: Pick<PublicSettings, 'themeMode' | 'accentColor' | 'uiStyle'>,
-  uiScale: number
+  settings: Pick<
+    PublicSettings,
+    'themeMode' | 'themeScheduleMode' | 'themeDayStart' | 'themeNightStart' | 'timeZone' | 'accentColor' | 'uiStyle'
+  >,
+  uiScale: number,
+  systemPrefersDark = readSystemPrefersDark()
 ) {
   const root = document.documentElement;
-  if (settings.themeMode === 'dark') {
+  const effectiveMode = resolveEffectiveThemeMode({
+    themeMode: settings.themeMode,
+    themeScheduleMode: settings.themeScheduleMode,
+    themeDayStart: settings.themeDayStart,
+    themeNightStart: settings.themeNightStart,
+    timeZone: settings.timeZone,
+    systemPrefersDark,
+  });
+  if (effectiveMode === 'dark') {
     root.classList.add('dark');
   } else {
     root.classList.remove('dark');
@@ -111,16 +132,27 @@ function applyThemeToDocument(
 const APPEARANCE_CACHE_KEY = 'absensiqr_appearance_cache_v1';
 
 function readCachedAppearance(): Partial<
-  Pick<PublicSettings, 'themeMode' | 'accentColor' | 'uiStyle' | 'tableDensity' | 'uiScale'>
+  Pick<
+    PublicSettings,
+    'themeMode' | 'themeScheduleMode' | 'themeDayStart' | 'themeNightStart' | 'accentColor' | 'uiStyle' | 'tableDensity' | 'uiScale'
+  >
 > {
   try {
     const raw = window.localStorage.getItem(APPEARANCE_CACHE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const out: Partial<
-      Pick<PublicSettings, 'themeMode' | 'accentColor' | 'uiStyle' | 'tableDensity' | 'uiScale'>
+      Pick<
+        PublicSettings,
+        'themeMode' | 'themeScheduleMode' | 'themeDayStart' | 'themeNightStart' | 'accentColor' | 'uiStyle' | 'tableDensity' | 'uiScale'
+      >
     > = {};
     if (parsed.themeMode === 'light' || parsed.themeMode === 'dark') out.themeMode = parsed.themeMode;
+    if (parsed.themeScheduleMode === 'manual' || parsed.themeScheduleMode === 'system' || parsed.themeScheduleMode === 'schedule') {
+      out.themeScheduleMode = sanitizeThemeScheduleMode(parsed.themeScheduleMode);
+    }
+    if (typeof parsed.themeDayStart === 'string') out.themeDayStart = sanitizeHHmm(parsed.themeDayStart, '06:00');
+    if (typeof parsed.themeNightStart === 'string') out.themeNightStart = sanitizeHHmm(parsed.themeNightStart, '18:00');
     if (
       parsed.uiStyle === 'classic' ||
       parsed.uiStyle === 'modern' ||
@@ -149,13 +181,19 @@ function readCachedAppearance(): Partial<
 }
 
 function writeCachedAppearance(
-  s: Pick<PublicSettings, 'themeMode' | 'accentColor' | 'uiStyle' | 'tableDensity' | 'uiScale'>
+  s: Pick<
+    PublicSettings,
+    'themeMode' | 'themeScheduleMode' | 'themeDayStart' | 'themeNightStart' | 'accentColor' | 'uiStyle' | 'tableDensity' | 'uiScale'
+  >
 ): void {
   try {
     window.localStorage.setItem(
       APPEARANCE_CACHE_KEY,
       JSON.stringify({
         themeMode: s.themeMode,
+        themeScheduleMode: sanitizeThemeScheduleMode(s.themeScheduleMode),
+        themeDayStart: sanitizeHHmm(s.themeDayStart, '06:00'),
+        themeNightStart: sanitizeHHmm(s.themeNightStart, '18:00'),
         accentColor: s.accentColor,
         uiStyle: s.uiStyle ?? 'modern',
         tableDensity: s.tableDensity,
@@ -268,8 +306,37 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const active = staffSettings ?? publicSettings;
     setActiveTimeZone(active.timeZone);
-    applyThemeToDocument(active, uiScaleState);
+    const syncTheme = () => {
+      applyThemeToDocument(active, uiScaleState, readSystemPrefersDark());
+    };
+    syncTheme();
     writeCachedAppearance(active);
+
+    const scheduleMode = sanitizeThemeScheduleMode(active.themeScheduleMode);
+    let media: MediaQueryList | null = null;
+    const onMediaChange = () => syncTheme();
+    if (scheduleMode === 'system' && typeof window.matchMedia === 'function') {
+      media = window.matchMedia('(prefers-color-scheme: dark)');
+      if (typeof media.addEventListener === 'function') {
+        media.addEventListener('change', onMediaChange);
+      } else {
+        media.addListener(onMediaChange);
+      }
+    }
+
+    const timer =
+      scheduleMode === 'schedule' ? window.setInterval(syncTheme, 60_000) : undefined;
+
+    return () => {
+      if (media) {
+        if (typeof media.removeEventListener === 'function') {
+          media.removeEventListener('change', onMediaChange);
+        } else {
+          media.removeListener(onMediaChange);
+        }
+      }
+      if (timer !== undefined) window.clearInterval(timer);
+    };
   }, [publicSettings, staffSettings, uiScaleState]);
 
   const refreshBootstrap = useCallback(async () => {

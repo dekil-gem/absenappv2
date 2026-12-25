@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
+import { MAX_AUDIT_LOGS } from '../src/shared/audit';
 import {
   mergeAttendanceRecords,
   mergeLeaveRecords,
@@ -12,8 +13,10 @@ import {
   formatWibTimestamp,
   getTodayDateString,
   mergeRestoredSettings,
+  sanitizeUserForClient,
   setActiveTimeZone,
 } from '../src/shared/rules';
+import { DAY_OF_WEEK_LABELS, SCHEDULE_OVERRIDE_TYPE_LABELS } from '../src/shared/schedules';
 import { buildAllSpreadsheetTabs } from '../src/shared/sheetsSync';
 import type {
   AttendanceRecord,
@@ -495,11 +498,106 @@ function normalizeStoreObject(disk: Partial<StoreData>): StoreData {
     feedback: Array.isArray(disk.feedback) ? disk.feedback : [],
     financeInquiries: Array.isArray(disk.financeInquiries) ? disk.financeInquiries : [],
     changeRequests: Array.isArray(disk.changeRequests) ? disk.changeRequests : [],
+    auditLogs: Array.isArray(disk.auditLogs) ? disk.auditLogs.slice(0, MAX_AUDIT_LOGS) : [],
+    teacherSchedules: Array.isArray(disk.teacherSchedules) ? disk.teacherSchedules : [],
+    scheduleOverrides: Array.isArray(disk.scheduleOverrides) ? disk.scheduleOverrides : [],
     lastExcelSyncAt:
       typeof disk.lastExcelSyncAt === 'string'
         ? disk.lastExcelSyncAt
         : formatWibTimestamp(new Date()),
   };
+}
+
+const VAULT_KEY_PATH = path.resolve(DATA_DIR, '.vault-key');
+
+function getOrCreateVaultKey(): Buffer {
+  const envKey = (process.env.CREDENTIAL_VAULT_KEY ?? '').trim();
+  if (envKey) {
+    return crypto.createHash('sha256').update(envKey).digest();
+  }
+  ensureDataDir();
+  if (fs.existsSync(VAULT_KEY_PATH)) {
+    const raw = fs.readFileSync(VAULT_KEY_PATH, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/i.test(raw)) {
+      return Buffer.from(raw, 'hex');
+    }
+  }
+  const generated = crypto.randomBytes(32);
+  fs.writeFileSync(VAULT_KEY_PATH, generated.toString('hex'), { mode: 0o600 });
+  return generated;
+}
+
+export interface UserCredentialVaultPayload {
+  password?: string;
+  pin?: string;
+  qrPayload?: string;
+}
+
+export function openUserCredentialVault(enc?: string): UserCredentialVaultPayload {
+  if (!enc || typeof enc !== 'string') return {};
+  try {
+    const parts = enc.split('.');
+    if (parts.length !== 3) return {};
+    const [ivB64, tagB64, dataB64] = parts;
+    const key = getOrCreateVaultKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    const dec = Buffer.concat([decipher.update(Buffer.from(dataB64, 'base64')), decipher.final()]);
+    const parsed = JSON.parse(dec.toString('utf8')) as UserCredentialVaultPayload;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function sealUserCredentialVault(
+  patch: Partial<UserCredentialVaultPayload>,
+  existingEnc?: string
+): string {
+  const current = openUserCredentialVault(existingEnc);
+  const next: UserCredentialVaultPayload = { ...current };
+  if ('password' in patch) {
+    if (patch.password) next.password = String(patch.password);
+    else delete next.password;
+  }
+  if ('pin' in patch) {
+    if (patch.pin) next.pin = String(patch.pin);
+    else delete next.pin;
+  }
+  if ('qrPayload' in patch) {
+    if (patch.qrPayload) next.qrPayload = String(patch.qrPayload);
+    else delete next.qrPayload;
+  }
+  const key = getOrCreateVaultKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(JSON.stringify(next), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('base64')}.${tag.toString('base64')}.${enc.toString('base64')}`;
+}
+
+export function sanitizeUserForAdmin(user: import('../src/shared/types').ServerUser): import('../src/shared/types').ClientUser {
+  const base = sanitizeUserForClient(user);
+  const vault = openUserCredentialVault(user.credentialVaultEnc);
+  return {
+    ...base,
+    plainPasswordPreview: vault.password,
+    plainPinPreview: vault.pin,
+    qrLoginPayloadPreview: vault.qrPayload,
+  };
+}
+
+export function appendAuditLog(entry: Omit<import('../src/shared/types').AuditLogEntry, 'id' | 'timestamp'>): import('../src/shared/types').AuditLogEntry {
+  const store = loadStore();
+  const full: import('../src/shared/types').AuditLogEntry = {
+    id: `aud-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    ...entry,
+  };
+  const next = [full, ...(Array.isArray(store.auditLogs) ? store.auditLogs : [])].slice(0, MAX_AUDIT_LOGS);
+  store.auditLogs = next;
+  saveStore(store, false);
+  return full;
 }
 
 /** Writes automatic per-day archive snapshots (data/backups/daily/YYYY-MM-DD.json) */
@@ -1200,6 +1298,55 @@ export function syncExcelWorkbook(store: StoreData, settingsArg?: ServerSettings
     appendSheetWithHeaders(wb, 'Pengguna', tabs.Pengguna, ['Username', 'Nama', 'Peran', 'Kelas_Binaan', 'No_WA', 'Aktif', 'Diperbarui']);
     appendSheetWithHeaders(wb, 'Log_WA', tabs.Log_WA, ['ID', 'Waktu', 'Penerima', 'No_WA', 'Kategori', 'Provider', 'Status', 'Pesan', 'Detail']);
     appendSheetWithHeaders(wb, 'Pengaturan', tabs.Pengaturan, ['Kunci', 'Nilai']);
+
+    const scheduleRows = (store.teacherSchedules ?? []).map((s) => ({
+      ID: s.id,
+      Guru: s.teacherName,
+      Hari: DAY_OF_WEEK_LABELS[s.dayOfWeek] ?? String(s.dayOfWeek),
+      Mulai: s.startTime,
+      Selesai: s.endTime,
+      Kelas: s.className,
+      Mapel: s.subject,
+      Aktif: s.active ? 'Ya' : 'Tidak',
+    }));
+    appendSheetWithHeaders(wb, 'Jadwal_Guru', scheduleRows, ['ID', 'Guru', 'Hari', 'Mulai', 'Selesai', 'Kelas', 'Mapel', 'Aktif']);
+
+    const overrideRows = (store.scheduleOverrides ?? []).map((o) => ({
+      ID: o.id,
+      Tanggal: o.date,
+      Jenis: SCHEDULE_OVERRIDE_TYPE_LABELS[o.type] ?? o.type,
+      Judul: o.title,
+      Mulai: o.startTime || 'Seharian',
+      Selesai: o.endTime || '-',
+      Kelas: o.classNames.length > 0 ? o.classNames.join(', ') : 'Semua Kelas',
+      Guru: o.teacherIds.length > 0 ? o.teacherIds.join(', ') : 'Semua Guru',
+      Catatan: o.note,
+      Aktif: o.active ? 'Ya' : 'Tidak',
+    }));
+    appendSheetWithHeaders(wb, 'Acara_Khusus', overrideRows, ['ID', 'Tanggal', 'Jenis', 'Judul', 'Mulai', 'Selesai', 'Kelas', 'Guru', 'Catatan', 'Aktif']);
+
+    const auditRows = (store.auditLogs ?? []).slice(0, 500).map((a) => ({
+      ID: a.id,
+      Waktu: a.timestamp,
+      Kategori: a.category,
+      Aktivitas: a.action,
+      Pelaku: a.actorName,
+      Peran: a.actorRole,
+      Sasaran: a.targetName || '-',
+      Status: a.status,
+      Detail: a.detail,
+    }));
+    appendSheetWithHeaders(wb, 'Log_Audit', auditRows, ['ID', 'Waktu', 'Kategori', 'Aktivitas', 'Pelaku', 'Peran', 'Sasaran', 'Status', 'Detail']);
+
+    // Rotate previous permanent Excel snapshot before atomic replace
+    if (fs.existsSync(EXCEL_PATH)) {
+      const prevExcel = path.resolve(BACKUP_DIR, 'absensi_terpusat.prev.xlsx');
+      try {
+        fs.copyFileSync(EXCEL_PATH, prevExcel);
+      } catch {
+        // non-fatal
+      }
+    }
 
     const tmpExcel = `${EXCEL_PATH}.${crypto.randomBytes(4).toString('hex')}.tmp.xlsx`;
     const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;

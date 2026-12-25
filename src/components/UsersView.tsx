@@ -6,6 +6,8 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Hash,
   KeyRound,
@@ -15,6 +17,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Star,
   Trash2,
   Upload,
   UserPlus,
@@ -25,10 +28,12 @@ import * as XLSX from 'xlsx';
 import { apiDownloadFile, apiFetch, readFileAsDataUrl } from '../lib/api';
 import { generateQrDataUrl } from '../lib/qr';
 import { isValidPinFormat, normalizePinInput } from '../shared/authCredentials';
+import { resolveUserPermissionProfile } from '../shared/permissions';
 import { buildWaMeUrl, formatDateTimeInTimeZone, isStaffSupervisionScope, STAFF_SUPERVISION_SCOPES } from '../shared/rules';
-import type { ClientUser } from '../shared/types';
+import type { ClientUser, StaffPermissionProfile } from '../shared/types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { usePortal } from './PortalContext';
+import { RolePermissionsPanel } from './RolePermissionsPanel';
 
 const ROLE_LABELS = {
   admin: 'Admin',
@@ -119,11 +124,20 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
   } | null>(null);
   const excelInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Filters
+  // Filters & bulk selection
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'petugas' | 'wali_kelas' | 'ktu_kepsek'>('all');
+  const [profileFilter, setProfileFilter] = useState<'all' | StaffPermissionProfile | 'unrestricted'>('all');
   const [subjectFilter, setSubjectFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [credentialFilter, setCredentialFilter] = useState<'all' | 'complete' | 'no_pin' | 'no_qr' | 'no_preview'>('all');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [deletingBulk, setDeletingBulk] = useState(false);
+  const [revealedCredIds, setRevealedCredIds] = useState<Set<string>>(() => new Set());
+  const [showAllCreds, setShowAllCreds] = useState(false);
+  const [previewQrUser, setPreviewQrUser] = useState<ClientUser | null>(null);
+  const [previewQrDataUrl, setPreviewQrDataUrl] = useState('');
 
   const [form, setForm] = useState({
     username: '',
@@ -135,6 +149,7 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
     password: '',
     pin: '',
     active: true,
+    unrestrictedOfficer: false,
   });
 
   const pinQrUser = useMemo(
@@ -155,6 +170,32 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
   }, [users]);
 
+  useEffect(() => {
+    const valid = new Set(users.map((u) => u.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id) && id !== session?.userId) next.add(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [users, session?.userId]);
+
+  useEffect(() => {
+    if (!previewQrUser?.qrLoginPayloadPreview) {
+      setPreviewQrDataUrl('');
+      return;
+    }
+    let active = true;
+    void generateQrDataUrl(previewQrUser.qrLoginPayloadPreview, 340).then((url) => {
+      if (active) setPreviewQrDataUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [previewQrUser]);
+
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return users.filter((u) => {
@@ -167,6 +208,15 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
       } else if (roleFilter === 'wali_kelas') {
         if (!(u.role === 'wali_kelas' && !isStaffSupervisionScope(u.assignedClass))) return false;
       }
+      if (profileFilter === 'unrestricted') {
+        if (!u.unrestrictedOfficer && u.role !== 'admin') return false;
+      } else if (profileFilter !== 'all') {
+        if (resolveUserPermissionProfile(u) !== profileFilter) return false;
+      }
+      if (credentialFilter === 'complete' && !(u.hasPin && u.hasQrLogin)) return false;
+      if (credentialFilter === 'no_pin' && u.hasPin) return false;
+      if (credentialFilter === 'no_qr' && u.hasQrLogin) return false;
+      if (credentialFilter === 'no_preview' && u.plainPasswordPreview) return false;
       if (subjectFilter !== 'all' && (u.subject ?? '').trim() !== subjectFilter) return false;
       if (q) {
         const hay = `${u.username} ${u.name} ${u.subject ?? ''} ${u.assignedClass} ${u.phone}`.toLowerCase();
@@ -174,7 +224,69 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
       }
       return true;
     });
-  }, [users, searchQuery, roleFilter, subjectFilter, statusFilter]);
+  }, [users, searchQuery, roleFilter, profileFilter, subjectFilter, statusFilter, credentialFilter]);
+
+  const selectableFilteredIds = useMemo(
+    () => filteredUsers.filter((u) => u.id !== session?.userId).map((u) => u.id),
+    [filteredUsers, session?.userId]
+  );
+  const allFilteredSelected =
+    selectableFilteredIds.length > 0 && selectableFilteredIds.every((id) => selectedIds.has(id));
+  const someFilteredSelected = selectableFilteredIds.some((id) => selectedIds.has(id));
+
+  const toggleSelectRow = (id: string) => {
+    if (id === session?.userId) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const id of selectableFilteredIds) next.delete(id);
+      } else {
+        for (const id of selectableFilteredIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleRevealCred = (id: string) => {
+    setRevealedCredIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulkDeleteUsers = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    setDeletingBulk(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; deletedCount: number; message?: string }>(
+        '/api/users/bulk-delete',
+        {
+          method: 'POST',
+          body: JSON.stringify({ ids }),
+        }
+      );
+      setSelectedIds(new Set());
+      setBulkDeleteOpen(false);
+      await refreshBootstrap();
+      toast(res.message || `${res.deletedCount} akun berhasil dihapus.`, 'success');
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setDeletingBulk(false);
+    }
+  };
 
   const copyText = async (text: string, key: string, successLabel: string) => {
     try {
@@ -199,6 +311,7 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
       password: '',
       pin: '',
       active: true,
+      unrestrictedOfficer: false,
     });
     setModalOpen(true);
   };
@@ -215,6 +328,7 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
       password: '',
       pin: '',
       active: u.active,
+      unrestrictedOfficer: Boolean(u.unrestrictedOfficer),
     });
     setModalOpen(true);
   };
@@ -951,48 +1065,7 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
         </section>
       )}
 
-      {subTab === 'roles' && (
-        <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-              Ringkasan Hak Akses Tiap Peran
-            </h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-4 py-2.5">Peran</th>
-                  <th className="px-4 py-2.5">Akses Menu Utama</th>
-                  <th className="px-4 py-2.5">Bisa Dipakai Saat Admin Tidak Login?</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                <tr>
-                  <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">Admin</td>
-                  <td className="px-4 py-3">Seluruh menu, Pengaturan, Excel &amp; Sheets, WhatsApp, Pengguna, persetujuan perubahan data</td>
-                  <td className="px-4 py-3 text-emerald-700 dark:text-emerald-400 font-semibold">Ya (Mandiri)</td>
-                </tr>
-                <tr>
-                  <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">Petugas / Guru Mapel</td>
-                  <td className="px-4 py-3">Scan QR, Direktori, Izin &amp; Sakit, Kartu &amp; PDF, Upload Foto, Kalender</td>
-                  <td className="px-4 py-3 text-emerald-700 dark:text-emerald-400 font-semibold">Ya (24 jam + antrian offline)</td>
-                </tr>
-                <tr>
-                  <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">Wali Kelas / KTU &amp; Kepsek</td>
-                  <td className="px-4 py-3">Dasbor kelas/unit binaan, Izin &amp; Sakit, Laporan PDF/Excel, Kalender, Usul perubahan data</td>
-                  <td className="px-4 py-3 text-emerald-700 dark:text-emerald-400 font-semibold">Ya (24 jam)</td>
-                </tr>
-                <tr>
-                  <td className="px-4 py-3 font-semibold text-slate-900 dark:text-white">Orang Tua / Wali Murid</td>
-                  <td className="px-4 py-3">Portal cek kehadiran anak (NISN), pengajuan izin/sakit, kontak BP-BK, masukan aplikasi</td>
-                  <td className="px-4 py-3 text-emerald-700 dark:text-emerald-400 font-semibold">Ya (24 jam)</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+      {subTab === 'roles' && <RolePermissionsPanel />}
 
       {subTab === 'list' && (
       <div className="space-y-3">
@@ -1010,20 +1083,32 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
           <select
             value={roleFilter}
             onChange={(e) => setRoleFilter(e.target.value as typeof roleFilter)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
             aria-label="Filter peran pengguna"
           >
-            <option value="all">Semua Portal / Peran</option>
+            <option value="all">Semua Portal</option>
             <option value="petugas">Petugas / Guru Mapel</option>
             <option value="wali_kelas">Wali Kelas</option>
-            <option value="ktu_kepsek">KTU / Kepala Madrasah</option>
+            <option value="ktu_kepsek">KTU / Kepsek</option>
             <option value="admin">Admin</option>
+          </select>
+          <select
+            value={profileFilter}
+            onChange={(e) => setProfileFilter(e.target.value as typeof profileFilter)}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+            aria-label="Filter profil hak akses"
+          >
+            <option value="all">Semua Profil</option>
+            <option value="petugas_piket">Petugas Piket</option>
+            <option value="guru_mapel">Guru Mapel</option>
+            <option value="wali_kelas">Wali Kelas</option>
+            <option value="unrestricted">Petugas Khusus (Semua Kelas)</option>
           </select>
           {availableSubjects.length > 0 && (
             <select
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
               aria-label="Filter mata pelajaran"
             >
               <option value="all">Semua Mapel</option>
@@ -1035,23 +1120,55 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
             </select>
           )}
           <select
+            value={credentialFilter}
+            onChange={(e) => setCredentialFilter(e.target.value as typeof credentialFilter)}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+            aria-label="Filter kelengkapan kredensial"
+          >
+            <option value="all">Semua Kredensial</option>
+            <option value="complete">Lengkap (PIN + QR)</option>
+            <option value="no_pin">Belum Ada PIN</option>
+            <option value="no_qr">Belum Ada QR</option>
+            <option value="no_preview">Sandi Perlu Direset</option>
+          </select>
+          <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
             aria-label="Filter status akun"
           >
             <option value="all">Semua Status</option>
             <option value="active">Aktif</option>
             <option value="inactive">Nonaktif</option>
           </select>
-          {(searchQuery || roleFilter !== 'all' || subjectFilter !== 'all' || statusFilter !== 'all') && (
+          <button
+            type="button"
+            onClick={() => setShowAllCreds((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              showAllCreds
+                ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+            }`}
+            title="Tampilkan atau sembunyikan Sandi & PIN seluruh baris (khusus Admin)"
+          >
+            {showAllCreds ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {showAllCreds ? 'Sembunyikan Sandi' : 'Tampilkan Sandi'}
+          </button>
+          {(searchQuery ||
+            roleFilter !== 'all' ||
+            profileFilter !== 'all' ||
+            subjectFilter !== 'all' ||
+            statusFilter !== 'all' ||
+            credentialFilter !== 'all') && (
             <button
               type="button"
               onClick={() => {
                 setSearchQuery('');
                 setRoleFilter('all');
+                setProfileFilter('all');
                 setSubjectFilter('all');
                 setStatusFilter('all');
+                setCredentialFilter('all');
               }}
               className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
             >
@@ -1063,19 +1180,57 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
           </span>
         </div>
 
+        {/* Bulk Action Bar */}
+        {selectedIds.size > 0 && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 dark:border-rose-900/70 dark:bg-rose-950/40">
+            <span className="text-xs font-semibold text-rose-900 dark:text-rose-200">
+              <span className="font-mono">{selectedIds.size}</span> akun pengguna dipilih
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                Batal Pilih
+              </button>
+              <button
+                type="button"
+                disabled={deletingBulk}
+                onClick={() => setBulkDeleteOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Hapus Terpilih ({selectedIds.size})
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="px-4 py-3">Username</th>
-                  <th className="px-4 py-3">Nama Lengkap</th>
-                  <th className="px-4 py-3">Peran</th>
-                  <th className="px-4 py-3">Mapel</th>
-                  <th className="px-4 py-3">Unit / Lingkup Binaan</th>
-                  <th className="px-4 py-3">Akses / Sandi</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Aksi</th>
+                  <th className="px-3 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Pilih semua pengguna yang tampil"
+                      checked={allFilteredSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = !allFilteredSelected && someFilteredSelected;
+                      }}
+                      onChange={toggleSelectAllFiltered}
+                      className="h-4 w-4 rounded border-slate-300 accent-rose-600 cursor-pointer"
+                    />
+                  </th>
+                  <th className="px-3 py-3">Username</th>
+                  <th className="px-3 py-3">Nama &amp; Unit</th>
+                  <th className="px-3 py-3">Peran &amp; Mapel</th>
+                  <th className="px-3 py-3">Sandi &amp; PIN (Admin)</th>
+                  <th className="px-3 py-3">QR &amp; Kelola</th>
+                  <th className="px-3 py-3">Status</th>
+                  <th className="px-3 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -1088,10 +1243,31 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
                     </td>
                   </tr>
                 ) : (
-                  filteredUsers.map((u) => (
-                    <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                  filteredUsers.map((u) => {
+                    const isSelf = u.id === session?.userId;
+                    const checked = selectedIds.has(u.id);
+                    const revealed = showAllCreds || revealedCredIds.has(u.id);
+                    return (
+                    <tr
+                      key={u.id}
+                      className={
+                        checked
+                          ? 'bg-rose-50/60 dark:bg-rose-950/25'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }
+                    >
+                      <td className="px-3 py-2.5 w-10">
+                        <input
+                          type="checkbox"
+                          disabled={isSelf}
+                          aria-label={`Pilih ${u.username}`}
+                          checked={checked}
+                          onChange={() => toggleSelectRow(u.id)}
+                          className="h-4 w-4 rounded border-slate-300 accent-rose-600 cursor-pointer disabled:opacity-30"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
                           <span className="font-mono text-xs font-semibold text-slate-900 dark:text-white">
                             {u.username}
                           </span>
@@ -1109,96 +1285,177 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
                           </button>
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 font-medium">{u.name}</td>
-                      <td className="px-4 py-2.5 whitespace-nowrap">
-                        {u.role === 'wali_kelas' && isStaffSupervisionScope(u.assignedClass)
-                          ? 'KTU / Kepsek'
-                          : ROLE_LABELS[u.role]}
-                      </td>
-                      <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-                        {u.subject ? u.subject : '—'}
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
-                        {u.role === 'wali_kelas' ? u.assignedClass : '—'}
-                      </td>
-                    <td className="px-4 py-2.5 whitespace-nowrap">
-                      <div className="flex flex-col gap-1.5 items-start">
-                        <div className="flex items-center gap-1">
-                          <span
-                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                              u.hasPin
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                            }`}
-                          >
-                            <Hash className="h-2.5 w-2.5" />
-                            {u.hasPin ? 'PIN Aktif' : 'No PIN'}
-                          </span>
-                          <span
-                            className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                              u.hasQrLogin
-                                ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
-                                : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
-                            }`}
-                          >
-                            <QrCode className="h-2.5 w-2.5" />
-                            {u.hasQrLogin ? 'QR Aktif' : 'No QR'}
-                          </span>
+                      <td className="px-3 py-2.5">
+                        <p className="font-medium text-xs sm:text-sm text-slate-900 dark:text-white">{u.name}</p>
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                          {u.role === 'wali_kelas' && u.assignedClass && (
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">{u.assignedClass}</span>
+                          )}
+                          {u.unrestrictedOfficer && u.role !== 'admin' && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                              <Star className="h-2.5 w-2.5" />
+                              Petugas Khusus
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetModalUser(u);
-                              setCustomResetPass('');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                          >
-                            <KeyRound className="h-3 w-3" />
-                            Reset Sandi
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openPinQrModal(u)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
-                          >
-                            <QrCode className="h-3 w-3" />
-                            PIN &amp; QR
-                          </button>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {u.role === 'wali_kelas' && isStaffSupervisionScope(u.assignedClass)
+                            ? 'KTU / Kepsek'
+                            : ROLE_LABELS[u.role]}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {u.subject || '—'}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <div className="space-y-1 text-[11px]">
+                          <div className="flex items-center gap-1">
+                            <span className="text-slate-400 w-9">Pass:</span>
+                            {u.plainPasswordPreview ? (
+                              <>
+                                <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                                  {revealed ? u.plainPasswordPreview : '••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyText(u.plainPasswordPreview!, `pw-${u.id}`, `Kata sandi ${u.username} disalin.`)
+                                  }
+                                  title="Salin kata sandi"
+                                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                                >
+                                  {copiedKey === `pw-${u.id}` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                                </button>
+                              </>
+                            ) : (
+                              <span className="text-slate-400 italic">Reset dulu</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => toggleRevealCred(u.id)}
+                              aria-label={revealed ? 'Sembunyikan sandi dan PIN' : 'Tampilkan sandi dan PIN'}
+                              className="ml-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            >
+                              {revealed ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <span className="text-slate-400 w-9">PIN:</span>
+                            {u.plainPinPreview ? (
+                              <>
+                                <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                                  {revealed ? u.plainPinPreview : '••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void copyText(u.plainPinPreview!, `pn-${u.id}`, `PIN ${u.username} disalin.`)
+                                  }
+                                  title="Salin PIN"
+                                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                                >
+                                  {copiedKey === `pn-${u.id}` ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                                </button>
+                              </>
+                            ) : u.hasPin ? (
+                              <span className="text-emerald-700 dark:text-emerald-400 font-medium">Aktif (tersimpan)</span>
+                            ) : (
+                              <span className="text-slate-400">Belum ada</span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 text-xs font-semibold">
-                      <span className={u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>
-                        {u.active ? 'Aktif' : 'Nonaktif'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => openEdit(u)}
-                        aria-label={`Edit ${u.username}`}
-                        className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      {u.id !== session?.userId && (
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <div className="flex flex-col gap-1.5 items-start">
+                          <div className="flex items-center gap-1">
+                            <span
+                              className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                u.hasPin
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                  : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                              }`}
+                            >
+                              <Hash className="h-2.5 w-2.5" />
+                              {u.hasPin ? 'PIN' : 'No PIN'}
+                            </span>
+                            {u.hasQrLogin && u.qrLoginPayloadPreview ? (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewQrUser(u)}
+                                className="inline-flex items-center gap-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-200 dark:bg-sky-950/70 dark:text-sky-300"
+                              >
+                                <QrCode className="h-2.5 w-2.5" />
+                                Lihat QR
+                              </button>
+                            ) : (
+                              <span
+                                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  u.hasQrLogin
+                                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+                                    : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
+                                }`}
+                              >
+                                <QrCode className="h-2.5 w-2.5" />
+                                {u.hasQrLogin ? 'QR Aktif' : 'No QR'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetModalUser(u);
+                                setCustomResetPass('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              Reset
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openPinQrModal(u)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
+                            >
+                              <QrCode className="h-3 w-3" />
+                              PIN &amp; QR
+                            </button>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-xs font-semibold">
+                        <span className={u.active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-400'}>
+                          {u.active ? 'Aktif' : 'Nonaktif'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(u)}
-                          aria-label={`Hapus ${u.username}`}
-                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                          onClick={() => openEdit(u)}
+                          aria-label={`Edit ${u.username}`}
+                          className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Edit3 className="h-4 w-4" />
                         </button>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(u)}
+                            aria-label={`Hapus ${u.username}`}
+                            className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );})
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
       )}
@@ -1330,6 +1587,22 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
                 />
                 Akun aktif (dapat masuk)
               </label>
+              {form.role !== 'admin' && (
+                <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs dark:border-amber-900/70 dark:bg-amber-950/30 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.unrestrictedOfficer}
+                    onChange={(e) => setForm({ ...form, unrestrictedOfficer: e.target.checked })}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="text-amber-900 dark:text-amber-200">Petugas Khusus (Akses Semua Kelas)</strong>
+                    <span className="block text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                      Boleh scan &amp; absen siswa di seluruh kelas kapan saja di luar jadwal mengajar.
+                    </span>
+                  </span>
+                </label>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -2030,6 +2303,74 @@ export function UsersView({ initialSubTab }: { initialSubTab?: string }) {
           </div>
         </div>
       )}
+
+      {/* Admin Quick QR Login Preview Modal */}
+      {previewQrUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`QR Login ${previewQrUser.username}`}
+        >
+          <div className="w-full max-w-xs rounded-2xl border border-slate-200 bg-white p-5 text-center space-y-3 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-slate-900 dark:text-white">QR Login Langsung</span>
+              <button type="button" onClick={() => setPreviewQrUser(null)} aria-label="Tutup QR">
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+            {previewQrDataUrl ? (
+              <img
+                src={previewQrDataUrl}
+                alt={`QR Login ${previewQrUser.name}`}
+                className="mx-auto h-52 w-52 rounded-xl border border-slate-200 p-2 bg-white"
+              />
+            ) : (
+              <div className="mx-auto h-52 w-52 rounded-xl border border-slate-200 flex items-center justify-center text-xs text-slate-400">
+                Memuat QR...
+              </div>
+            )}
+            <div>
+              <p className="text-sm font-bold text-slate-900 dark:text-white">{previewQrUser.name}</p>
+              <p className="font-mono text-xs text-slate-500">@{previewQrUser.username}</p>
+            </div>
+            <div className="flex gap-2 justify-center">
+              {previewQrUser.qrLoginPayloadPreview && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyText(
+                      previewQrUser.qrLoginPayloadPreview!,
+                      `qrp-${previewQrUser.id}`,
+                      `Kode QR ${previewQrUser.username} disalin.`
+                    )
+                  }
+                  className="accent-bg inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-semibold"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Salin Kode
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewQrUser(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={bulkDeleteOpen}
+        title="Hapus Banyak Akun Sekaligus?"
+        message={`Hapus ${selectedIds.size} akun pengguna yang dipilih secara permanen? Akun Anda sendiri tidak ikut terhapus.`}
+        confirmLabel={`Hapus ${selectedIds.size} Akun`}
+        onConfirm={() => void handleBulkDeleteUsers()}
+        onCancel={() => setBulkDeleteOpen(false)}
+      />
 
       <ConfirmDialog
         open={confirmSyncTeachers}

@@ -345,8 +345,8 @@ export function RolePermissionsPanel() {
                 {PERMISSION_GROUPS.map((group) => {
                   const groupItems = PERMISSION_META.filter((m) => m.group === group);
                   return (
-                    <>
-                      <tr key={`grp-${group}`} className="bg-slate-50/70 dark:bg-slate-950/60">
+                    <Fragment key={`grp-block-${group}`}>
+                      <tr className="bg-slate-50/70 dark:bg-slate-950/60">
                         <td
                           colSpan={5}
                           className="px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400"
@@ -409,7 +409,7 @@ export function RolePermissionsPanel() {
                           </td>
                         </tr>
                       ))}
-                    </>
+                    </Fragment>
                   );
                 })}
               </tbody>

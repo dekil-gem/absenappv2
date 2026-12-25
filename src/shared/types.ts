@@ -126,6 +126,78 @@ export interface FinanceInquiry {
 
 export type ThemeMode = 'light' | 'dark';
 
+export type ThemeScheduleMode = 'manual' | 'system' | 'schedule';
+
+export type ReportScope = 'siswa' | 'guru' | 'tendik';
+
+export type AuditCategory =
+  | 'auth'
+  | 'scan'
+  | 'attendance'
+  | 'people'
+  | 'users'
+  | 'permissions'
+  | 'schedule'
+  | 'settings'
+  | 'leaves'
+  | 'sync'
+  | 'system';
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string; // ISO string
+  category: AuditCategory;
+  action: string; // concise human label
+  actorId: string;
+  actorName: string;
+  actorRole: string;
+  targetType?: string;
+  targetId?: string;
+  targetName?: string;
+  detail: string;
+  status: 'ok' | 'warning' | 'error';
+  ip?: string;
+}
+
+export interface TeacherScheduleEntry {
+  id: string;
+  userId?: string;
+  personId?: string;
+  teacherName: string;
+  dayOfWeek: number; // 0=Minggu, 1=Senin, ... 6=Sabtu
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  className: string; // e.g., 'X IPA 1' or 'Dewan Guru'
+  subject: string;
+  sessionSlot?: LessonSessionId;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ScheduleOverrideType =
+  | 'acara_khusus'
+  | 'wajib_hadir_semua'
+  | 'libur_guru'
+  | 'tukar_jadwal'
+  | 'sesi_tambahan';
+
+export interface ScheduleOverrideEvent {
+  id: string;
+  date: string; // YYYY-MM-DD
+  type: ScheduleOverrideType;
+  title: string;
+  teacherIds: string[]; // empty = applies to ALL teachers
+  classNames: string[]; // empty = applies to ALL classes
+  startTime: string; // HH:mm (optional, '' = full day)
+  endTime: string; // HH:mm
+  note: string;
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type UiStyle = 'classic' | 'modern' | 'soft' | 'ultra';
 
 export type AccentColor = 'emerald' | 'blue' | 'indigo' | 'amber' | 'rose' | 'slate';
@@ -317,6 +389,9 @@ export interface ServerSettings {
   qrDuplicateTemplate: string;
   qrErrorTemplate: string;
   themeMode: ThemeMode;
+  themeScheduleMode?: ThemeScheduleMode;
+  themeDayStart?: string; // HH:mm
+  themeNightStart?: string; // HH:mm
   uiStyle: UiStyle;
   uiScale?: number;
   accentColor: AccentColor;
@@ -414,6 +489,9 @@ export interface PublicSettings {
   qrDuplicateTemplate: string;
   qrErrorTemplate: string;
   themeMode: ThemeMode;
+  themeScheduleMode?: ThemeScheduleMode;
+  themeDayStart?: string; // HH:mm
+  themeNightStart?: string; // HH:mm
   uiStyle: UiStyle;
   uiScale?: number;
   accentColor: AccentColor;
@@ -564,6 +642,8 @@ export interface ServerUser {
   personId?: string; // tautan ke PersonRecord guru/tendik
   permissionProfile?: StaffPermissionProfile;
   permissionOverrides?: PermissionOverrides;
+  /** Petugas khusus yang boleh scan/absen seluruh siswa & kelas kapan saja di luar jadwal */
+  unrestrictedOfficer?: boolean;
   phone: string;
   passwordHash: string; // scrypt hex
   passwordSalt: string; // hex salt
@@ -571,6 +651,8 @@ export interface ServerUser {
   pinSalt?: string; // hex salt
   qrLoginTokenHash?: string; // SHA-256 hex of random QR login token
   qrLoginUpdatedAt?: string;
+  /** AES-256-GCM encrypted snapshot of { password, pin, qrPayload } strictly for Admin viewing/sync */
+  credentialVaultEnc?: string;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -586,11 +668,16 @@ export interface ClientUser {
   personId?: string;
   permissionProfile?: StaffPermissionProfile;
   permissionOverrides?: PermissionOverrides;
+  unrestrictedOfficer?: boolean;
   phone: string;
   hasPassword: boolean;
   hasPin: boolean;
   hasQrLogin: boolean;
   qrLoginUpdatedAt?: string;
+  /** Returned ONLY to authenticated Admin from encrypted server vault */
+  plainPasswordPreview?: string;
+  plainPinPreview?: string;
+  qrLoginPayloadPreview?: string;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -603,9 +690,11 @@ export interface SessionInfo {
   name: string;
   assignedClass: string;
   subject?: string;
+  personId?: string;
   permissionProfile?: PermissionProfile;
   permissionOverrides?: PermissionOverrides;
   effectivePermissions?: PermissionSet;
+  unrestrictedOfficer?: boolean;
   studentId?: string;
   studentCode?: string;
   studentName?: string;
@@ -618,6 +707,9 @@ export interface StoreData {
   leaves: LeaveRequest[];
   waLogs: WaLogEntry[];
   users: ServerUser[];
+  auditLogs?: AuditLogEntry[];
+  teacherSchedules?: TeacherScheduleEntry[];
+  scheduleOverrides?: ScheduleOverrideEvent[];
   feedback?: FeedbackEntry[];
   financeInquiries?: FinanceInquiry[];
   changeRequests?: DataChangeRequest[];
