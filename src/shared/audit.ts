@@ -69,33 +69,115 @@ export function sanitizeAuditLogs(raw: unknown): AuditLogEntry[] {
 
 export interface AuditFilterOptions {
   category?: AuditCategory | 'all';
+  activityType?: string | 'all';
+  actorRole?: string | 'all';
   status?: AuditLogEntry['status'] | 'all';
   search?: string;
   dateFrom?: string; // YYYY-MM-DD
   dateTo?: string; // YYYY-MM-DD
+  timeFrom?: string; // HH:mm
+  timeTo?: string; // HH:mm
+  timeZone?: string;
+}
+
+export function extractAuditLocalDateTime(
+  isoTimestamp: string,
+  timeZone = 'Asia/Jakarta'
+): { date: string; time: string } {
+  const d = new Date(isoTimestamp);
+  if (Number.isNaN(d.getTime())) {
+    const raw = String(isoTimestamp ?? '');
+    return {
+      date: raw.slice(0, 10),
+      time: /^\d{4}-\d{2}-\d{2}[T\s](\d{2}:\d{2})/.exec(raw)?.[1] ?? '',
+    };
+  }
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+    const hourNum = Number(get('hour')) % 24;
+    const hh = String(hourNum).padStart(2, '0');
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      time: `${hh}:${get('minute')}`,
+    };
+  } catch {
+    return {
+      date: isoTimestamp.slice(0, 10),
+      time: isoTimestamp.slice(11, 16),
+    };
+  }
+}
+
+export function getAuditDateRangePreset(
+  preset: 'today' | '7d' | '30d',
+  timeZone = 'Asia/Jakarta',
+  now: Date = new Date()
+): { dateFrom: string; dateTo: string } {
+  const today = extractAuditLocalDateTime(now.toISOString(), timeZone).date;
+  if (preset === 'today') return { dateFrom: today, dateTo: today };
+  const days = preset === '7d' ? 6 : 29;
+  const start = new Date(now.getTime() - days * 86400000);
+  const from = extractAuditLocalDateTime(start.toISOString(), timeZone).date;
+  return { dateFrom: from, dateTo: today };
+}
+
+export function listUniqueAuditActions(logs: AuditLogEntry[]): string[] {
+  const set = new Set<string>();
+  for (const entry of logs) {
+    const act = entry.action.trim();
+    if (act) set.add(act);
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
 }
 
 export function filterAuditLogs(logs: AuditLogEntry[], filter: AuditFilterOptions): AuditLogEntry[] {
   const q = (filter.search ?? '').trim().toLowerCase();
   const from = (filter.dateFrom ?? '').trim();
   const to = (filter.dateTo ?? '').trim();
+  const timeFrom = (filter.timeFrom ?? '').trim();
+  const timeTo = (filter.timeTo ?? '').trim();
+  const actFilter = (filter.activityType ?? 'all').trim().toLowerCase();
+  const roleFilter = (filter.actorRole ?? 'all').trim().toLowerCase();
+  const tz = filter.timeZone || 'Asia/Jakarta';
+  const needLocalDt = Boolean(from || to || timeFrom || timeTo);
+
   return logs.filter((entry) => {
     if (filter.category && filter.category !== 'all' && entry.category !== filter.category) {
+      return false;
+    }
+    if (actFilter && actFilter !== 'all' && entry.action.trim().toLowerCase() !== actFilter) {
+      return false;
+    }
+    if (roleFilter && roleFilter !== 'all' && entry.actorRole.trim().toLowerCase() !== roleFilter) {
       return false;
     }
     if (filter.status && filter.status !== 'all' && entry.status !== filter.status) {
       return false;
     }
-    const day = entry.timestamp.slice(0, 10);
-    if (from && day < from) return false;
-    if (to && day > to) return false;
+    if (needLocalDt) {
+      const local = extractAuditLocalDateTime(entry.timestamp, tz);
+      if (from && local.date < from) return false;
+      if (to && local.date > to) return false;
+      if (timeFrom && local.time && local.time < timeFrom) return false;
+      if (timeTo && local.time && local.time > timeTo) return false;
+    }
     if (!q) return true;
     return (
       entry.action.toLowerCase().includes(q) ||
       entry.actorName.toLowerCase().includes(q) ||
       entry.actorRole.toLowerCase().includes(q) ||
       (entry.targetName ?? '').toLowerCase().includes(q) ||
-      entry.detail.toLowerCase().includes(q)
+      entry.detail.toLowerCase().includes(q) ||
+      (AUDIT_CATEGORY_LABELS[entry.category] ?? '').toLowerCase().includes(q)
     );
   });
 }

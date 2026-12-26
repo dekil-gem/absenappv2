@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildHomeroomDailyRecapDrafts,
+  buildPrincipalDailyRecapDraft,
   buildTeacherScheduleReminderDrafts,
   tokenizeWaInline,
 } from './waTemplates';
@@ -137,3 +138,62 @@ test('tokenizeWaInline parses bold and italic markers without raw HTML', () => {
     { text: 'terhormat', italic: true },
   ]);
 });
+
+test('buildTeacherScheduleReminderDrafts includes actual daily teacher schedules and buildPrincipalDailyRecapDraft separates groups', () => {
+  // 2026-12-24 is Thursday (dayOfWeek = 4)
+  const drafts = buildTeacherScheduleReminderDrafts({
+    schoolName: 'MA BAITULHIKMAH',
+    date: '2026-12-24',
+    people: samplePeople,
+    attendance: sampleAttendance,
+    teacherSchedules: [
+      {
+        id: 'sch-g1',
+        personId: 'g1',
+        teacherName: 'Ust. Cecep',
+        dayOfWeek: 4,
+        startTime: '13:00',
+        endTime: '14:30',
+        className: 'X IPA 1',
+        subject: 'Matematika',
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  });
+  assert.match(drafts[0].message, /13:00–14:30 WIB/);
+  assert.match(drafts[0].message, /X IPA 1/);
+  assert.equal(drafts[0].badgeText, '1 kelas Kamis');
+
+  const principal = buildPrincipalDailyRecapDraft({
+    schoolName: 'MA BAITULHIKMAH',
+    principalName: 'KH. Ahmad',
+    principalPhone: '081299998888',
+    date: '2026-12-24',
+    people: [
+      ...samplePeople,
+      {
+        id: 't1',
+        type: 'tendik',
+        code: 'T01',
+        name: 'Staf TU',
+        gender: 'P',
+        className: 'TU',
+        phone: '',
+        photoUrl: '',
+        qrValue: 'MABH-T-T01',
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    attendance: sampleAttendance,
+  });
+  assert.equal(principal.kind, 'principal_recap');
+  assert.equal(principal.hasPhone, true);
+  assert.match(principal.message, /1\. Kehadiran Siswa \(2 orang\)/);
+  assert.match(principal.message, /2\. Kehadiran Dewan Guru \(1 orang\)/);
+  assert.match(principal.message, /3\. Kehadiran Staf TU \/ Tendik \(1 orang\)/);
+});
+

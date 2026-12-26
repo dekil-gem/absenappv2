@@ -64,16 +64,34 @@ import {
   saveSheetsStatus,
   saveStore,
   sealUserCredentialVault,
+  syncExcelWorkbook,
   updateSettings,
   verifyAndRepairStorage,
   writeDailyArchiveSnapshots,
   writeScheduledBackupSnapshot,
 } from './server/storage';
-import { AUDIT_CATEGORY_LABELS, filterAuditLogs, sanitizeAuditLogs, summarizeAuditStats } from './src/shared/audit';
 import {
+  AUDIT_CATEGORY_LABELS,
+  filterAuditLogs,
+  listUniqueAuditActions,
+  sanitizeAuditLogs,
+  summarizeAuditStats,
+} from './src/shared/audit';
+import {
+  analyzeScheduleImportConflicts,
+  buildScheduleCsvContent,
+  buildScheduleExportRows,
+  buildScheduleTemplateRows,
+  buildSubjectSummaryCsvContent,
+  buildSubjectSummaryRows,
+  buildSubjectTemplateRows,
   canStaffScanClassNow,
   DAY_OF_WEEK_LABELS,
+  filterTeacherSchedules,
+  getDayOfWeekFromIsoDate,
   isTeacherRequiredOnDate,
+  parseImportedScheduleRows,
+  parseImportedSubjectRows,
   sanitizeScheduleOverrideEvent,
   sanitizeTeacherScheduleEntry,
   SCHEDULE_OVERRIDE_TYPE_LABELS,
@@ -144,13 +162,20 @@ import {
   timeToMinutes,
 } from './src/shared/rules';
 import {
+  APPS_SCRIPT_MANIFEST_JSON,
+  APPS_SCRIPT_VERSION,
   buildAllSpreadsheetTabs,
   buildAppsScriptTemplateCode,
   buildDailyDriveArchivePayload,
   buildFullSpreadsheetPayload,
+  buildScheduleSpreadsheetPayload,
+  buildServiceContactRows,
+  buildServiceContactsSpreadsheetPayload,
   countTotalSpreadsheetRows,
+  diagnoseAppsScriptError,
   diagnoseAppsScriptUrl,
   mergeDriveArchiveEntries,
+  parseServiceContactsFromSheetRows,
   parseSettingsFromSheetRows,
 } from './src/shared/sheetsSync';
 import {
@@ -2016,22 +2041,32 @@ app.post('/api/attendance/scan', requireRole('admin', 'petugas', 'wali_kelas'), 
         status: 'error',
         ip: req.ip,
       });
-      res.status(403).json({ error: scanCheck.reason });
+      res.status(403).json({
+        error: scanCheck.reason,
+        code: 'OUT_OF_SCHEDULE',
+        targetClassName: person.className,
+        targetName: person.name,
+      });
       return;
     }
   }
 
+  const emergencyReason = String(req.body?.overrideReason ?? '').trim().slice(0, 200);
   appendAuditLog({
     category: 'scan',
-    action: `Scan QR ${person.type}`,
+    action: emergencyReason
+      ? `Scan darurat ${person.type} (Admin)`
+      : `Scan QR ${person.type}`,
     actorId: req.session!.userId,
     actorName: req.session!.name,
     actorRole: req.session!.role,
     targetType: person.type,
     targetId: person.id,
     targetName: `${person.name} (${person.className})`,
-    detail: `Sesi: ${sessionLabel} · Metode: ${method} · Pukul ${hhmm} ${tzLabel}`,
-    status: 'ok',
+    detail: emergencyReason
+      ? `Sesi: ${sessionLabel} · Alasan darurat: ${emergencyReason} · Pukul ${hhmm} ${tzLabel}`
+      : `Sesi: ${sessionLabel} · Metode: ${method} · Pukul ${hhmm} ${tzLabel}`,
+    status: emergencyReason ? 'warning' : 'ok',
     ip: req.ip,
   });
 
@@ -3143,16 +3178,14 @@ async function fetchAppsScriptJson(
 
     if (!resp.ok || parsed.ok === false) {
       const serverErr = typeof parsed.error === 'string' ? parsed.error : `HTTP ${resp.status}`;
+      const diagErr = diagnoseAppsScriptError(serverErr);
       return {
         ok: false,
         httpStatus: resp.status,
         latencyMs,
         data: parsed,
-        error: serverErr,
-        hint:
-          serverErr.toLowerCase().includes('token')
-            ? 'Periksa kembali Token Rahasia Apps Script di aplikasi dan variabel SECRET_TOKEN di Code.gs.'
-            : 'Periksa izin skrip Google Spreadsheet dan pastikan deployment masih aktif.',
+        error: diagErr.message,
+        hint: diagErr.hint,
       };
     }
 
@@ -4504,7 +4537,14 @@ app.get('/api/sheets/apps-script-code', requireRole('admin'), (req: Authenticate
         ? true
         : settings.sheetsProtectFormat !== false;
   const code = buildAppsScriptTemplateCode(Boolean(settings.sheetsSecret), { readOnly, protectFormat });
-  res.json({ code, hasSecret: Boolean(settings.sheetsSecret), readOnly, protectFormat });
+  res.json({
+    code,
+    manifestJson: APPS_SCRIPT_MANIFEST_JSON,
+    scriptVersion: APPS_SCRIPT_VERSION,
+    hasSecret: Boolean(settings.sheetsSecret),
+    readOnly,
+    protectFormat,
+  });
 });
 
 app.post('/api/sheets/live-config', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
@@ -4630,7 +4670,23 @@ app.post('/api/sheets/test', requireRole('admin'), async (req: AuthenticatedRequ
     ? result.data!.sheetNames.filter((s): s is string => typeof s === 'string')
     : [];
 
-  const msg = `Terhubung ke "${spreadsheetName}" (${result.latencyMs} ms · ${sheetNames.length} tab terdeteksi).`;
+  const scriptVersion = typeof result.data?.scriptVersion === 'string' ? result.data.scriptVersion : '';
+  const isLegacyScript = scriptVersion !== APPS_SCRIPT_VERSION;
+  const readOnlyScript = result.data?.readOnly === true;
+  const protectFormatScript = result.data?.protectFormat === true;
+  const scheduleTabPresent =
+    typeof result.data?.scheduleTabPresent === 'boolean'
+      ? result.data.scheduleTabPresent
+      : sheetNames.some((n) => n.trim().toLowerCase() === 'jadwal_guru');
+
+  const baseMsg = `Terhubung ke "${spreadsheetName}" (${result.latencyMs} ms · ${sheetNames.length} tab terdeteksi).`;
+  const msg = isLegacyScript
+    ? `${baseMsg} Versi skrip lama terdeteksi — perbarui Code.gs & otorisasi Drive jika memakai arsip Drive atau tabel jadwal guru.`
+    : `${baseMsg} Skrip terbaru (${scriptVersion}) aktif.`;
+  const permissionHint = isLegacyScript
+    ? 'Deployment Anda aktif, tetapi masih memakai Code.gs lama (tanpa helper otorisasi Drive & sinkron tabel Jadwal_Guru terbaru). Salin Code.gs & appsscript.json terbaru, jalankan otorisasiIzinDriveDanSheets() sekali, lalu Deploy → Kelola deployment → Edit → Versi baru.'
+    : undefined;
+
   const saved = saveSheetsStatus({
     ...(saveUrl ? { appsScriptWebhookUrl: webhookUrl } : {}),
     ...(spreadsheetUrl ? { sheetsSpreadsheetUrl: spreadsheetUrl } : {}),
@@ -4646,6 +4702,13 @@ app.post('/api/sheets/test', requireRole('admin'), async (req: AuthenticatedRequ
     spreadsheetName,
     spreadsheetUrl,
     sheetNames,
+    scriptVersion: scriptVersion || 'lama',
+    latestScriptVersion: APPS_SCRIPT_VERSION,
+    isLegacyScript,
+    readOnlyScript,
+    protectFormatScript,
+    scheduleTabPresent,
+    hint: permissionHint,
     message: msg,
     settings: sanitizeSettingsForClient(saved),
   });
@@ -4661,6 +4724,74 @@ app.post('/api/sheets/sync-all', requireRole('admin'), async (req: Authenticated
     saveUrl
   );
   res.json(outcome);
+});
+
+app.post('/api/sheets/sync-two-way', requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+  const settings = loadSettings();
+  const mode = sanitizeSheetsSyncMode(settings.sheetsSyncMode);
+  const webhookUrl = String(settings.appsScriptWebhookUrl ?? '').trim();
+
+  if (!webhookUrl) {
+    res.status(400).json({
+      ok: false,
+      message: 'URL Web App Google Apps Script belum diatur.',
+      hint: 'Buka menu Excel & Sheets lalu tempel URL deployment berakhiran /exec.',
+    });
+    return;
+  }
+
+  // Step 1: Safe Read-Only pull from Google Spreadsheet first
+  const pullOutcome = await performReadOnlySheetPull('Sinkron Dua Arah (Tarik)', {
+    recordStatus: true,
+  });
+
+  if (mode === 'read_only') {
+    res.json({
+      ok: pullOutcome.ok,
+      mode,
+      pulled: pullOutcome,
+      pushed: null,
+      blockedWriteByReadOnly: true,
+      message: pullOutcome.ok
+        ? 'Tahap tarik selesai. Tahap kirim dilewati karena mode masih Read-Only (database luar terlindungi penuh).'
+        : pullOutcome.message,
+      hint: 'Untuk mengaktifkan sinkronisasi dua arah otomatis ke semua tab, perbarui Code.gs terbaru lalu ubah mode menjadi "Dua Arah (Two-Way)" di menu Excel & Sheets.',
+    });
+    return;
+  }
+
+  // Step 2: Safe append-only/upsert push to Google Spreadsheet
+  const pushOutcome = await runFullSheetsSync(
+    req.session!.name,
+    'Sinkron Dua Arah (Kirim)',
+    webhookUrl,
+    false
+  );
+
+  appendAuditLog({
+    category: 'sync',
+    action: 'Sinkronisasi dua arah Google Spreadsheet',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'system',
+    targetName: 'Google Spreadsheet',
+    detail: `Tarik: ${pullOutcome.ok ? 'OK' : 'Gagal'} · Kirim: ${pushOutcome.ok ? 'OK' : 'Gagal'}`,
+    status: pullOutcome.ok && pushOutcome.ok ? 'ok' : 'warning',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: pullOutcome.ok && pushOutcome.ok,
+    mode,
+    pulled: pullOutcome,
+    pushed: pushOutcome,
+    blockedWriteByReadOnly: false,
+    message:
+      pullOutcome.ok && pushOutcome.ok
+        ? 'Sinkronisasi dua arah selesai: data terbaru berhasil ditarik & dikirim ke Google Spreadsheet.'
+        : `Sinkronisasi sebagian selesai — Tarik: ${pullOutcome.ok ? 'OK' : 'Gagal'}, Kirim: ${pushOutcome.ok ? 'OK' : 'Gagal'}.`,
+  });
 });
 
 // Backwards-compatible alias forwarding to full sync
@@ -5138,6 +5269,218 @@ app.post('/api/sheets/pull-settings', requireRole('admin'), async (req: Authenti
     appliedKeys: parsed.appliedKeys,
     settings: sanitizeSettingsForClient(saved),
     message: `Berhasil memulihkan ${parsed.appliedKeys.length} pengaturan dari Google Spreadsheet. Token WA & aset gambar tetap aman.`,
+  });
+});
+
+app.get('/api/settings/service-contacts/export', requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
+  const settings = loadSettings();
+  const rows = buildServiceContactRows(settings);
+  const wb = XLSX.utils.book_new();
+  const ws =
+    rows.length > 0
+      ? XLSX.utils.json_to_sheet(rows)
+      : XLSX.utils.aoa_to_sheet([['ID', 'Kategori', 'Tingkat', 'Label', 'Nama', 'No_WA', 'Diperbarui']]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Kontak_Layanan');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="kontak_bpbk_bendahara.xlsx"');
+  res.send(buf);
+});
+
+app.post('/api/sheets/push-service-contacts', requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+  const settings = loadSettings();
+  const allowDirect = req.body?.allowWrite === true;
+  if (isReadOnlySheetSync(settings) && !allowDirect) {
+    res.json({
+      ok: false,
+      blockedByReadOnly: true,
+      message: 'Pengiriman kontak BP-BK & Bendahara ditahan karena mode proteksi Google Spreadsheet masih Read-Only.',
+      hint: 'Ubah mode ke "Append-Only (Tambah Baru)" di menu Excel & Sheets, lalu klik lagi tombol kirim agar nomor tersimpan rapi di tab Kontak_Layanan & Pengaturan.',
+    });
+    return;
+  }
+
+  const webhookUrl = String(settings.appsScriptWebhookUrl ?? '').trim();
+  const diag = diagnoseAppsScriptUrl(webhookUrl);
+  if (!diag.ok) {
+    res.status(400).json({ ok: false, message: diag.error || 'URL Web App Google Apps Script belum valid.', hint: diag.hint });
+    return;
+  }
+
+  const payload = buildServiceContactsSpreadsheetPayload(settings, req.session!.name);
+  let result = await fetchAppsScriptJson(
+    webhookUrl,
+    {
+      ...payload,
+      ...(settings.sheetsSecret ? { secret: settings.sheetsSecret } : {}),
+    },
+    25000
+  );
+
+  // Fallback for older Apps Script deployment without upsert_service_contacts (returns written: {})
+  const firstWritten =
+    result.data?.written && typeof result.data.written === 'object'
+      ? Object.keys(result.data.written as Record<string, unknown>)
+      : [];
+  if (result.ok && result.data?.blockedByReadOnly !== true && firstWritten.length === 0) {
+    result = await fetchAppsScriptJson(
+      webhookUrl,
+      {
+        action: 'sync_all',
+        appendOnly: true,
+        preserveExisting: true,
+        tabs: { Pengaturan: payload.tabs.Pengaturan },
+        ...(settings.sheetsSecret ? { secret: settings.sheetsSecret } : {}),
+      },
+      25000
+    );
+  }
+
+  if (!result.ok) {
+    res.json({
+      ok: false,
+      message: result.error || 'Gagal mengirim kontak BP-BK & Bendahara ke Google Spreadsheet.',
+      hint: result.hint,
+    });
+    return;
+  }
+
+  const data = (result.data ?? {}) as Record<string, unknown>;
+  if (data.blockedByReadOnly === true) {
+    res.json({
+      ok: false,
+      blockedByReadOnly: true,
+      message: String(data.error || 'Skrip Apps Script masih di mode Read-Only.'),
+      hint: 'Perbarui Code.gs ke versi Append-Only terbaru lalu Deploy → Versi baru.',
+    });
+    return;
+  }
+
+  const spreadsheetUrl =
+    typeof data.spreadsheetUrl === 'string' && isValidSafeHttpUrl(data.spreadsheetUrl)
+      ? data.spreadsheetUrl
+      : settings.sheetsSpreadsheetUrl || undefined;
+
+  appendAuditLog({
+    category: 'settings',
+    action: 'Kirim kontak BP-BK & Bendahara ke Google Spreadsheet',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'spreadsheet',
+    targetName: 'Kontak_Layanan / Pengaturan',
+    detail: `${payload.tabs.Kontak_Layanan.length} baris kontak BP-BK & Bendahara disinkronkan (Append-Only).`,
+    status: 'ok',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: true,
+    count: payload.tabs.Kontak_Layanan.length,
+    spreadsheetUrl,
+    message: `${payload.tabs.Kontak_Layanan.length} kontak BP-BK & Bendahara berhasil dikirim ke Google Spreadsheet dan dapat diedit langsung di sana maupun dari aplikasi.`,
+  });
+});
+
+app.post('/api/sheets/pull-service-contacts', requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+  const settings = loadSettings();
+  const webhookUrl = String(settings.appsScriptWebhookUrl ?? '').trim();
+  const diag = diagnoseAppsScriptUrl(webhookUrl);
+  if (!diag.ok) {
+    res.status(400).json({ ok: false, message: diag.error || 'URL Web App Google Apps Script belum valid.', hint: diag.hint });
+    return;
+  }
+
+  const result = await fetchAppsScriptJson(
+    webhookUrl,
+    {
+      action: 'pull_settings',
+      requestedBy: req.session!.name,
+      ...(settings.sheetsSecret ? { secret: settings.sheetsSecret } : {}),
+    },
+    20000
+  );
+
+  if (!result.ok) {
+    res.json({
+      ok: false,
+      message: result.error || 'Gagal mengambil kontak BP-BK & Bendahara dari Google Spreadsheet.',
+      hint: result.hint,
+    });
+    return;
+  }
+
+  const hasKontakField = Array.isArray(result.data?.kontakLayanan);
+  const hasPengaturanField = Array.isArray(result.data?.pengaturan);
+  if (!hasKontakField && !hasPengaturanField) {
+    res.json({
+      ok: false,
+      outdatedScript: true,
+      message: 'Skrip Google Apps Script yang terpasang masih versi lama sehingga belum bisa membaca tab Kontak_Layanan / Pengaturan.',
+      hint: 'Buka menu Jadwal Guru → Panduan Izin, salin Code.gs terbaru (v5), tempel di Apps Script Spreadsheet, lalu Deploy → Versi baru agar editan dari Spreadsheet bisa ditarik kembali ke aplikasi.',
+    });
+    return;
+  }
+
+  const kontakRows = hasKontakField
+    ? (result.data!.kontakLayanan as Array<Record<string, unknown>>)
+    : [];
+  const settingRows = hasPengaturanField
+    ? (result.data!.pengaturan as Array<Record<string, unknown>>)
+    : [];
+
+  const fromKontak = parseServiceContactsFromSheetRows(kontakRows);
+  const fromSettings = parseSettingsFromSheetRows(settingRows);
+  const patch: Partial<ServerSettings> = {};
+  const updatedGroups: string[] = [];
+
+  const settingsCounselors = Array.isArray(fromSettings.patch.counselorContacts)
+    ? (fromSettings.patch.counselorContacts as ServerSettings['counselorContacts'])
+    : undefined;
+  const settingsTreasurers = Array.isArray(fromSettings.patch.treasurerContacts)
+    ? (fromSettings.patch.treasurerContacts as ServerSettings['treasurerContacts'])
+    : undefined;
+
+  if (fromKontak.counselorContacts || settingsCounselors) {
+    patch.counselorContacts = fromKontak.counselorContacts ?? settingsCounselors;
+    updatedGroups.push('BP-BK');
+  }
+  if (fromKontak.treasurerContacts || settingsTreasurers) {
+    patch.treasurerContacts = fromKontak.treasurerContacts ?? settingsTreasurers;
+    updatedGroups.push('Bendahara');
+  }
+
+  if (updatedGroups.length === 0) {
+    res.json({
+      ok: false,
+      message: 'Belum ditemukan baris kontak BP-BK / Bendahara di tab Kontak_Layanan maupun Pengaturan pada Google Spreadsheet.',
+      hint: 'Gunakan tombol "Kirim ke Spreadsheet" terlebih dahulu setelah mode Append-Only aktif.',
+    });
+    return;
+  }
+
+  const saved = updateSettings(patch);
+  syncExcelWorkbook(loadStore(), saved);
+  broadcastSettingsUpdated();
+
+  appendAuditLog({
+    category: 'settings',
+    action: 'Tarik kontak BP-BK & Bendahara dari Google Spreadsheet',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'settings',
+    targetName: updatedGroups.join(' & '),
+    detail: `Memperbarui daftar kontak ${updatedGroups.join(' dan ')} dari Spreadsheet.`,
+    status: 'ok',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: true,
+    updatedGroups,
+    settings: sanitizeSettingsForClient(saved),
+    message: `Kontak ${updatedGroups.join(' & ')} berhasil diperbarui dari Google Spreadsheet dan disimpan ke aplikasi & Excel lokal.`,
   });
 });
 
@@ -6274,28 +6617,62 @@ app.post('/api/users/bulk-delete', requireRole('admin'), (req: AuthenticatedRequ
 
 app.get('/api/audit-logs', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
   const store = loadStore();
+  const settings = loadSettings();
   const logs = sanitizeAuditLogs(store.auditLogs ?? []);
   const category = String(req.query?.category ?? 'all');
+  const activityType = String(req.query?.activityType ?? 'all');
+  const actorRole = String(req.query?.actorRole ?? 'all');
   const status = String(req.query?.status ?? 'all');
   const search = String(req.query?.search ?? '');
   const dateFrom = String(req.query?.dateFrom ?? '');
   const dateTo = String(req.query?.dateTo ?? '');
+  const timeFrom = String(req.query?.timeFrom ?? '');
+  const timeTo = String(req.query?.timeTo ?? '');
   const filtered = filterAuditLogs(logs, {
     category: category as import('./src/shared/types').AuditCategory | 'all',
+    activityType,
+    actorRole,
     status: status as import('./src/shared/types').AuditLogEntry['status'] | 'all',
     search,
     dateFrom,
     dateTo,
+    timeFrom,
+    timeTo,
+    timeZone: settings.timeZone,
   });
   res.json({
     logs: filtered,
     stats: summarizeAuditStats(logs),
+    filteredStats: summarizeAuditStats(filtered),
+    availableActions: listUniqueAuditActions(logs),
   });
 });
 
-app.get('/api/audit-logs/export', requireRole('admin'), (_req: AuthenticatedRequest, res: Response) => {
+app.get('/api/audit-logs/export', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
   const store = loadStore();
-  const logs = sanitizeAuditLogs(store.auditLogs ?? []);
+  const settings = loadSettings();
+  const allLogs = sanitizeAuditLogs(store.auditLogs ?? []);
+  const category = String(req.query?.category ?? 'all');
+  const activityType = String(req.query?.activityType ?? 'all');
+  const actorRole = String(req.query?.actorRole ?? 'all');
+  const status = String(req.query?.status ?? 'all');
+  const search = String(req.query?.search ?? '');
+  const dateFrom = String(req.query?.dateFrom ?? '');
+  const dateTo = String(req.query?.dateTo ?? '');
+  const timeFrom = String(req.query?.timeFrom ?? '');
+  const timeTo = String(req.query?.timeTo ?? '');
+  const logs = filterAuditLogs(allLogs, {
+    category: category as import('./src/shared/types').AuditCategory | 'all',
+    activityType,
+    actorRole,
+    status: status as import('./src/shared/types').AuditLogEntry['status'] | 'all',
+    search,
+    dateFrom,
+    dateTo,
+    timeFrom,
+    timeTo,
+    timeZone: settings.timeZone,
+  });
   const wb = XLSX.utils.book_new();
   const rows = logs.map((l) => ({
     ID: l.id,
@@ -6308,7 +6685,10 @@ app.get('/api/audit-logs/export', requireRole('admin'), (_req: AuthenticatedRequ
     Status: l.status === 'ok' ? 'Berhasil' : l.status === 'warning' ? 'Peringatan' : 'Gagal / Ditolak',
     Detail: l.detail,
   }));
-  const ws = rows.length > 0 ? XLSX.utils.json_to_sheet(rows) : XLSX.utils.aoa_to_sheet([['ID', 'Waktu_ISO', 'Kategori', 'Aktivitas', 'Pelaku', 'Peran', 'Sasaran', 'Status', 'Detail']]);
+  const ws =
+    rows.length > 0
+      ? XLSX.utils.json_to_sheet(rows)
+      : XLSX.utils.aoa_to_sheet([['ID', 'Waktu_ISO', 'Kategori', 'Aktivitas', 'Pelaku', 'Peran', 'Sasaran', 'Status', 'Detail']]);
   XLSX.utils.book_append_sheet(wb, ws, 'Log_Audit');
   const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -6396,6 +6776,19 @@ app.put('/api/schedules/:id', requireRole('admin'), (req: AuthenticatedRequest, 
   list[idx] = updated;
   store.teacherSchedules = list;
   saveStore(store, true);
+  appendAuditLog({
+    category: 'schedule',
+    action: 'Ubah jadwal mengajar guru',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule',
+    targetId: updated.id,
+    targetName: `${updated.teacherName} · ${updated.className}`,
+    detail: `${DAY_OF_WEEK_LABELS[updated.dayOfWeek]} ${updated.startTime}–${updated.endTime} (${updated.subject || 'Umum'})`,
+    status: 'ok',
+    ip: req.ip,
+  });
   res.json({ ok: true, schedule: updated });
 });
 
@@ -6403,9 +6796,705 @@ app.delete('/api/schedules/:id', requireRole('admin'), (req: AuthenticatedReques
   const id = req.params.id;
   const store = loadStore();
   const before = store.teacherSchedules ?? [];
+  const removed = before.find((s) => s.id === id);
   store.teacherSchedules = before.filter((s) => s.id !== id);
   saveStore(store, true);
+  if (removed) {
+    appendAuditLog({
+      category: 'schedule',
+      action: 'Hapus jadwal mengajar guru',
+      actorId: req.session!.userId,
+      actorName: req.session!.name,
+      actorRole: req.session!.role,
+      targetType: 'schedule',
+      targetId: id,
+      targetName: `${removed.teacherName} · ${removed.className}`,
+      detail: `${DAY_OF_WEEK_LABELS[removed.dayOfWeek]} ${removed.startTime}–${removed.endTime}`,
+      status: 'warning',
+      ip: req.ip,
+    });
+  }
   res.json({ ok: true });
+});
+
+app.get('/api/schedules/template', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const scope = String(req.query.scope ?? 'jadwal').trim().toLowerCase();
+  const sampleTeacher = store.people.find((p) => p.type === 'guru' && p.active)?.name || 'Nama Guru Contoh';
+  const sampleClass = listUniqueClasses(store.people)[0] || '11 IPA 1';
+  const wb = XLSX.utils.book_new();
+
+  if (scope === 'mapel') {
+    const wsMapel = XLSX.utils.json_to_sheet(
+      buildSubjectTemplateRows(
+        store.people.find((p) => p.type === 'guru' && /akik|hasim/i.test(p.name))?.name || sampleTeacher,
+        'Informatika'
+      )
+    );
+    XLSX.utils.book_append_sheet(wb, wsMapel, 'Mata_Pelajaran');
+    const guide = XLSX.utils.aoa_to_sheet([
+      ['Kolom', 'Keterangan / Contoh'],
+      ['Mata_Pelajaran', 'Nama mata pelajaran, contoh: Informatika.'],
+      ['Jumlah_Sesi', 'Jumlah kelas / sesi yang diajar (dihitung otomatis saat ekspor).'],
+      ['Guru_Pengampu', 'Wajib sama dengan nama guru di Direktori, contoh: Akik Hasim Fajari.'],
+      ['Kelas', 'Pisahkan dengan koma, contoh: 11 IPA 1, 11 IPA 2, 12 IPA 1.'],
+      ['Hari', "Bisa rentang & pengecualian, contoh: Senin - Minggu kecuali kamis tidak ada jadwal dan jum'at libur."],
+      ['Jam_Mulai', 'Opsional (HH:mm). Jika kosong menggunakan default 13:00.'],
+      ['Jam_Selesai', 'Opsional (HH:mm). Jika kosong menggunakan default 14:30.'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, guide, 'Petunjuk');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="template_mata_pelajaran.xlsx"');
+    res.send(buf);
+    return;
+  }
+
+  const ws = XLSX.utils.json_to_sheet(buildScheduleTemplateRows(sampleTeacher, sampleClass));
+  XLSX.utils.book_append_sheet(wb, ws, 'Jadwal_Guru');
+  const wsMapel = XLSX.utils.json_to_sheet(
+    buildSubjectTemplateRows(
+      store.people.find((p) => p.type === 'guru' && /akik|hasim/i.test(p.name))?.name || sampleTeacher,
+      'Informatika'
+    )
+  );
+  XLSX.utils.book_append_sheet(wb, wsMapel, 'Mata_Pelajaran');
+  const guide = XLSX.utils.aoa_to_sheet([
+    ['Kolom', 'Keterangan / Contoh'],
+    ['ID', 'Kosongkan untuk jadwal baru. Isi ID hasil ekspor bila ingin memperbarui baris lama.'],
+    ['Nama_Guru', 'Wajib sama dengan nama guru di menu Direktori (contoh: ' + sampleTeacher + ').'],
+    ['Hari', 'Gunakan Senin, Selasa, Rabu, Kamis, Jumat, Sabtu, Minggu (atau angka 0–6).'],
+    ['Jam_Mulai', 'Format 24 jam HH:mm (contoh: 13:00).'],
+    ['Jam_Selesai', 'Format 24 jam HH:mm (contoh: 14:30).'],
+    ['Kelas', 'Nama kelas siswa persis seperti di Direktori (contoh: ' + sampleClass + ').'],
+    ['Mapel', 'Mata pelajaran (opsional).'],
+    ['Sesi', 'Opsional: harian, jam_1_2, jam_3_4, jam_5_6, jam_7_8.'],
+    ['Aktif', 'Isi Ya atau Tidak (default Ya).'],
+  ]);
+  XLSX.utils.book_append_sheet(wb, guide, 'Petunjuk');
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="template_jadwal_guru.xlsx"');
+  res.send(buf);
+});
+
+app.get('/api/schedules/export', requireRole('admin', 'petugas', 'wali_kelas'), (req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const settings = loadSettings();
+  const isAdmin = req.session!.role === 'admin';
+  const format = String(req.query.format ?? 'xlsx').trim().toLowerCase();
+  const scope = String(req.query.scope ?? 'jadwal').trim().toLowerCase();
+  const rawDay = String(req.query.day ?? 'all').trim();
+  const dayOfWeek =
+    rawDay !== 'all' && /^[0-6]$/.test(rawDay) ? Number(rawDay) : 'all';
+  const teacher = String(req.query.teacher ?? '').trim();
+  const subject = String(req.query.subject ?? '').trim();
+  const className = String(req.query.className ?? '').trim();
+  const search = String(req.query.q ?? '').trim();
+
+  const allSchedules = store.teacherSchedules ?? [];
+  const roleVisible = isAdmin
+    ? allSchedules
+    : allSchedules.filter(
+        (s) =>
+          s.userId === req.session!.userId ||
+          (s.teacherName && s.teacherName.toLowerCase() === req.session!.name.toLowerCase())
+      );
+
+  const visibleSchedules = filterTeacherSchedules(roleVisible, {
+    dayOfWeek,
+    teacher,
+    subject,
+    className,
+    search,
+  });
+
+  if (format === 'csv') {
+    if (scope === 'mapel') {
+      const subjectRows = buildSubjectSummaryRows(visibleSchedules, settings.effectiveDays);
+      const csv = buildSubjectSummaryCsvContent(subjectRows);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="ringkasan_mata_pelajaran.csv"');
+      res.send(csv);
+      return;
+    }
+    const csv = buildScheduleCsvContent(visibleSchedules);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="jadwal_guru_dan_mapel.csv"');
+    res.send(csv);
+    return;
+  }
+
+  const wb = XLSX.utils.book_new();
+  const schRows = buildScheduleExportRows(visibleSchedules);
+  const wsSch =
+    schRows.length > 0
+      ? XLSX.utils.json_to_sheet(schRows)
+      : XLSX.utils.aoa_to_sheet([['ID', 'Nama_Guru', 'Hari', 'Jam_Mulai', 'Jam_Selesai', 'Kelas', 'Mapel', 'Sesi', 'Aktif']]);
+  XLSX.utils.book_append_sheet(wb, wsSch, 'Jadwal_Guru');
+
+  const subjectRows = buildSubjectSummaryRows(visibleSchedules, settings.effectiveDays);
+  const wsSubjects =
+    subjectRows.length > 0
+      ? XLSX.utils.json_to_sheet(subjectRows)
+      : XLSX.utils.aoa_to_sheet([['Mata_Pelajaran', 'Jumlah_Sesi', 'Guru_Pengampu', 'Kelas', 'Hari']]);
+  XLSX.utils.book_append_sheet(wb, wsSubjects, 'Mata_Pelajaran');
+
+  const ovRows = (store.scheduleOverrides ?? []).map((o) => ({
+    ID: o.id,
+    Tanggal: o.date,
+    Jenis: SCHEDULE_OVERRIDE_TYPE_LABELS[o.type] ?? o.type,
+    Judul: o.title,
+    Mulai: o.startTime || 'Seharian',
+    Selesai: o.endTime || 'Seharian',
+    Kelas: o.classNames.length > 0 ? o.classNames.join(', ') : 'Semua Kelas',
+    Catatan: o.note || '',
+    Aktif: o.active ? 'Ya' : 'Tidak',
+  }));
+  const wsOv =
+    ovRows.length > 0
+      ? XLSX.utils.json_to_sheet(ovRows)
+      : XLSX.utils.aoa_to_sheet([['ID', 'Tanggal', 'Jenis', 'Judul', 'Mulai', 'Selesai', 'Kelas', 'Catatan', 'Aktif']]);
+  XLSX.utils.book_append_sheet(wb, wsOv, 'Acara_Khusus');
+
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="jadwal_guru_dan_mapel.xlsx"');
+  res.send(buf);
+});
+
+app.post('/api/schedules/bulk', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const teacherId = String(body.personId ?? '').trim();
+  const rawTeacherName = String(body.teacherName ?? '').trim();
+  const subject = String(body.subject ?? '').trim();
+  const startTime = String(body.startTime ?? '13:00').trim();
+  const endTime = String(body.endTime ?? '14:30').trim();
+  const classesInput = Array.isArray(body.classNames)
+    ? body.classNames.map((c) => String(c ?? '').trim()).filter(Boolean)
+    : [];
+  const daysInput = Array.isArray(body.daysOfWeek)
+    ? Array.from(
+        new Set(
+          body.daysOfWeek
+            .map((d) => Number(d))
+            .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+        )
+      )
+    : [];
+
+  if (!rawTeacherName && !teacherId) {
+    res.status(400).json({ error: 'Pilih guru terlebih dahulu.' });
+    return;
+  }
+  if (classesInput.length === 0) {
+    res.status(400).json({ error: 'Pilih minimal satu kelas.' });
+    return;
+  }
+  if (daysInput.length === 0) {
+    res.status(400).json({ error: 'Pilih minimal satu hari mengajar.' });
+    return;
+  }
+
+  const matchedTeacher =
+    store.people.find((p) => p.type === 'guru' && p.id === teacherId) ||
+    store.people.find(
+      (p) => p.type === 'guru' && p.name.trim().toLowerCase() === rawTeacherName.toLowerCase()
+    );
+  const matchedUser = store.users.find(
+    (u) =>
+      (matchedTeacher && u.personId === matchedTeacher.id) ||
+      u.name.trim().toLowerCase() === (matchedTeacher?.name || rawTeacherName).toLowerCase()
+  );
+  const teacherName = matchedTeacher?.name || rawTeacherName;
+  const resolvedSubject = subject || matchedTeacher?.subject || '';
+
+  const existing = [...(store.teacherSchedules ?? [])];
+  let added = 0;
+  let updated = 0;
+
+  classesInput.forEach((cls, idx) => {
+    const dayOfWeek = daysInput[idx % daysInput.length];
+    const entry = sanitizeTeacherScheduleEntry({
+      personId: matchedTeacher?.id,
+      userId: matchedUser?.id,
+      teacherName,
+      dayOfWeek,
+      startTime,
+      endTime,
+      className: cls,
+      subject: resolvedSubject,
+      active: true,
+    });
+    if (!entry) return;
+    const matchIdx = existing.findIndex(
+      (cur) =>
+        cur.teacherName.trim().toLowerCase() === teacherName.toLowerCase() &&
+        cur.className.trim().toLowerCase() === cls.toLowerCase() &&
+        (cur.subject || '').trim().toLowerCase() === resolvedSubject.toLowerCase() &&
+        cur.dayOfWeek === dayOfWeek
+    );
+    if (matchIdx >= 0) {
+      existing[matchIdx] = { ...entry, id: existing[matchIdx].id, createdAt: existing[matchIdx].createdAt };
+      updated += 1;
+    } else {
+      existing.push(entry);
+      added += 1;
+    }
+  });
+
+  store.teacherSchedules = existing;
+  saveStore(store, true);
+  appendAuditLog({
+    category: 'schedule',
+    action: `Tambah massal jadwal: ${teacherName} (${resolvedSubject || 'Umum'})`,
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule',
+    targetName: teacherName,
+    detail: `${classesInput.length} kelas · +${added} baru, ${updated} diperbarui.`,
+    status: 'ok',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: true,
+    added,
+    updated,
+    totalSchedules: store.teacherSchedules.length,
+    message: `Jadwal massal ${teacherName} (${resolvedSubject || 'Umum'}) tersimpan: +${added} baru, ${updated} diperbarui.`,
+  });
+});
+
+app.post('/api/schedules/import', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const rawBase64 = String(req.body?.base64 ?? '').trim();
+  const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+  if (!rawBase64) {
+    res.status(400).json({ error: 'Berkas Excel jadwal guru tidak ditemukan.' });
+    return;
+  }
+  const cleanB64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
+  let wb: XLSX.WorkBook;
+  try {
+    wb = XLSX.read(Buffer.from(cleanB64, 'base64'), { type: 'buffer' });
+  } catch {
+    res.status(400).json({ error: 'Format berkas tidak dapat dibaca. Gunakan .xlsx, .xls, atau .csv.' });
+    return;
+  }
+  const preferredSheetName =
+    wb.SheetNames.find((n) => n.toLowerCase().includes('jadwal')) ||
+    wb.SheetNames.find((n) => n.toLowerCase().includes('mapel') || n.toLowerCase().includes('pelajaran')) ||
+    wb.SheetNames.find((n) => n.toLowerCase() !== 'petunjuk') ||
+    wb.SheetNames[0];
+  if (!preferredSheetName) {
+    res.status(400).json({ error: 'Berkas Excel kosong (tidak ada sheet).' });
+    return;
+  }
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[preferredSheetName], {
+    defval: '',
+  });
+  const headersNorm = Object.keys(rows[0] ?? {}).map((k) =>
+    k.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+  );
+  const isSubjectSummarySheet =
+    preferredSheetName.toLowerCase().includes('mapel') ||
+    preferredSheetName.toLowerCase().includes('pelajaran') ||
+    (headersNorm.includes('matapelajaran') && headersNorm.includes('gurupengampu')) ||
+    (headersNorm.includes('jumlahsesi') && !headersNorm.includes('jammulai'));
+
+  const store = loadStore();
+  const settings = loadSettings();
+  const teachers = store.people.filter((p) => p.type === 'guru');
+  const { entries, errors } = isSubjectSummarySheet
+    ? parseImportedSubjectRows(rows, teachers, store.users, settings.effectiveDays)
+    : parseImportedScheduleRows(rows, teachers, store.users);
+
+  if (entries.length === 0) {
+    res.status(400).json({
+      error: errors[0] || 'Tidak ada baris jadwal valid yang dapat diimpor.',
+      errors: errors.slice(0, 20),
+    });
+    return;
+  }
+
+  let added = 0;
+  let updated = 0;
+  if (mode === 'replace') {
+    store.teacherSchedules = entries;
+    added = entries.length;
+  } else {
+    const existing = [...(store.teacherSchedules ?? [])];
+    for (const incoming of entries) {
+      const idx = existing.findIndex(
+        (cur) =>
+          (incoming.id && cur.id === incoming.id) ||
+          (cur.teacherName.trim().toLowerCase() === incoming.teacherName.trim().toLowerCase() &&
+            cur.dayOfWeek === incoming.dayOfWeek &&
+            cur.className.trim().toLowerCase() === incoming.className.trim().toLowerCase() &&
+            cur.startTime === incoming.startTime)
+      );
+      if (idx >= 0) {
+        existing[idx] = { ...incoming, id: existing[idx].id, createdAt: existing[idx].createdAt };
+        updated += 1;
+      } else {
+        existing.push(incoming);
+        added += 1;
+      }
+    }
+    store.teacherSchedules = existing;
+  }
+
+  saveStore(store, true);
+  appendAuditLog({
+    category: 'schedule',
+    action: `Import Excel ${isSubjectSummarySheet ? 'mata pelajaran' : 'jadwal mengajar guru'}`,
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule',
+    targetName: `Mode ${mode === 'replace' ? 'Ganti Semua' : 'Gabung'}`,
+    detail: `Sheet "${preferredSheetName}": +${added} baru, ${updated} diperbarui, ${errors.length} dilewati.`,
+    status: errors.length > 0 ? 'warning' : 'ok',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: true,
+    mode,
+    sheetRead: preferredSheetName,
+    added,
+    updated,
+    skipped: errors.length,
+    errors: errors.slice(0, 20),
+    totalSchedules: store.teacherSchedules.length,
+  });
+});
+
+app.get('/api/schedules/active-now', requireRole('admin', 'petugas', 'wali_kelas'), (req: AuthenticatedRequest, res: Response) => {
+  const store = loadStore();
+  const settings = loadSettings();
+  const now = new Date();
+  const today = getTodayDateString(now, settings.timeZone);
+  const hhmm = getCurrentTimeString(now, settings.timeZone).slice(0, 5);
+  const dow = getDayOfWeekFromIsoDate(today);
+  const isHoliday = !settings.effectiveDays.includes(dow as DayOfWeek);
+  const enriched = enrichSessionWithPermissions(req.session!, settings);
+
+  const toMin = (t: string) => {
+    const m = /^(\d{2}):(\d{2})$/.exec(t.trim());
+    return m ? Number(m[1]) * 60 + Number(m[2]) : -1;
+  };
+  const nowMin = toMin(hhmm);
+  const allToday = (store.teacherSchedules ?? []).filter((s) => s.active && s.dayOfWeek === dow);
+  const isActiveNow = (s: { startTime: string; endTime: string }) => {
+    const st = toMin(s.startTime);
+    const en = toMin(s.endTime);
+    return st >= 0 && en >= 0 && nowMin >= st - 15 && nowMin <= en + 15;
+  };
+
+  const allActiveNow = allToday.filter(isActiveNow);
+  const matchesMe = (s: { userId?: string; personId?: string; teacherName?: string }) => {
+    if (s.userId && s.userId === req.session!.userId) return true;
+    if (enriched?.personId && s.personId === enriched.personId) return true;
+    return Boolean(
+      s.teacherName && s.teacherName.trim().toLowerCase() === req.session!.name.trim().toLowerCase()
+    );
+  };
+  const myToday = allToday.filter(matchesMe);
+  const myActiveNow = myToday.filter(isActiveNow);
+
+  res.json({
+    date: today,
+    timeHHmm: hhmm,
+    dayOfWeek: dow,
+    dayLabel: DAY_OF_WEEK_LABELS[dow] ?? '',
+    isHoliday,
+    canScanAll: req.session!.role === 'admin' || Boolean(enriched?.unrestrictedOfficer),
+    myActiveNow,
+    myTodayCount: myToday.length,
+    allActiveNow: req.session!.role === 'admin' ? allActiveNow : [],
+    activeClassNames: Array.from(new Set(allActiveNow.map((s) => s.className))).sort((a, b) =>
+      a.localeCompare(b, 'id', { numeric: true })
+    ),
+  });
+});
+
+app.post('/api/schedules/import-preview', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
+  const rawBase64 = String(req.body?.base64 ?? '').trim();
+  const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+  if (!rawBase64) {
+    res.status(400).json({ error: 'Berkas Excel jadwal guru tidak ditemukan.' });
+    return;
+  }
+  const cleanB64 = rawBase64.includes(',') ? rawBase64.split(',')[1] : rawBase64;
+  let wb: XLSX.WorkBook;
+  try {
+    wb = XLSX.read(Buffer.from(cleanB64, 'base64'), { type: 'buffer' });
+  } catch {
+    res.status(400).json({ error: 'Format berkas tidak dapat dibaca. Gunakan .xlsx, .xls, atau .csv.' });
+    return;
+  }
+  const preferredSheetName =
+    wb.SheetNames.find((n) => n.toLowerCase().includes('jadwal')) ||
+    wb.SheetNames.find((n) => n.toLowerCase().includes('mapel') || n.toLowerCase().includes('pelajaran')) ||
+    wb.SheetNames.find((n) => n.toLowerCase() !== 'petunjuk') ||
+    wb.SheetNames[0];
+  if (!preferredSheetName) {
+    res.status(400).json({ error: 'Berkas Excel kosong (tidak ada sheet).' });
+    return;
+  }
+  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[preferredSheetName], {
+    defval: '',
+  });
+  const headersNorm = Object.keys(rows[0] ?? {}).map((k) =>
+    k.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
+  );
+  const isSubjectSummarySheet =
+    preferredSheetName.toLowerCase().includes('mapel') ||
+    preferredSheetName.toLowerCase().includes('pelajaran') ||
+    (headersNorm.includes('matapelajaran') && headersNorm.includes('gurupengampu')) ||
+    (headersNorm.includes('jumlahsesi') && !headersNorm.includes('jammulai'));
+
+  const store = loadStore();
+  const settings = loadSettings();
+  const teachers = store.people.filter((p) => p.type === 'guru');
+  const { entries, errors } = isSubjectSummarySheet
+    ? parseImportedSubjectRows(rows, teachers, store.users, settings.effectiveDays)
+    : parseImportedScheduleRows(rows, teachers, store.users);
+
+  const conflicts = analyzeScheduleImportConflicts(
+    entries,
+    store.teacherSchedules ?? [],
+    settings.effectiveDays,
+    mode
+  );
+
+  res.json({
+    ok: true,
+    mode,
+    sheetRead: preferredSheetName,
+    isSubjectSummarySheet,
+    totalParsed: entries.length,
+    errors: errors.slice(0, 20),
+    skipped: errors.length,
+    conflicts,
+  });
+});
+
+app.post('/api/sheets/push-schedules', requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+  const settings = loadSettings();
+  if (isReadOnlySheetSync(settings)) {
+    res.json({
+      ok: false,
+      blockedByReadOnly: true,
+      message: 'Pengiriman tabel Jadwal_Guru ditahan karena mode proteksi Google Spreadsheet masih Read-Only.',
+      hint: 'Agar aman menambahkan tab Jadwal_Guru, Mata_Pelajaran, dan Acara_Khusus tanpa menimpa data lama, buka menu Excel & Sheets → ubah mode ke "Append-Only (Tambah Baru)", simpan, lalu perbarui Code.gs v4 di Apps Script.',
+    });
+    return;
+  }
+
+  const webhookUrl = String(settings.appsScriptWebhookUrl ?? '').trim();
+  const diag = diagnoseAppsScriptUrl(webhookUrl);
+  if (!diag.ok) {
+    res.status(400).json({
+      ok: false,
+      message: diag.error || 'URL Web App Google Apps Script belum valid.',
+      hint: diag.hint,
+    });
+    return;
+  }
+
+  const store = loadStore();
+  const payload = buildScheduleSpreadsheetPayload(store, settings, req.session!.name);
+  const result = await fetchAppsScriptJson(
+    webhookUrl,
+    {
+      ...payload,
+      ...(settings.sheetsSecret ? { secret: settings.sheetsSecret } : {}),
+    },
+    30000
+  );
+
+  if (!result.ok) {
+    appendAuditLog({
+      category: 'schedule',
+      action: 'Kirim tabel jadwal guru ke Google Spreadsheet gagal',
+      actorId: req.session!.userId,
+      actorName: req.session!.name,
+      actorRole: req.session!.role,
+      targetType: 'spreadsheet',
+      targetName: 'Jadwal_Guru / Mata_Pelajaran / Acara_Khusus',
+      detail: result.error || 'Gagal menghubungi Apps Script.',
+      status: 'error',
+      ip: req.ip,
+    });
+    res.json({
+      ok: false,
+      message: result.error || 'Gagal mengirim tabel jadwal ke Google Spreadsheet.',
+      hint: result.hint,
+    });
+    return;
+  }
+
+  const data = (result.data ?? {}) as Record<string, unknown>;
+  const blockedByReadOnly = data.blockedByReadOnly === true;
+  if (blockedByReadOnly) {
+    res.json({
+      ok: false,
+      blockedByReadOnly: true,
+      message: String(data.error || 'Skrip Apps Script masih berada di mode Read-Only.'),
+      hint: 'Pastikan Code.gs di Google Apps Script sudah memakai versi Mode Append-Only (bukan Read-Only), lalu lakukan Deploy → Versi baru.',
+    });
+    return;
+  }
+
+  const written = (data.written && typeof data.written === 'object' ? data.written : {}) as Record<
+    string,
+    { added?: number; skippedExisting?: number; total?: number } | number
+  >;
+  if (Object.keys(written).length === 0) {
+    res.json({
+      ok: false,
+      outdatedScript: true,
+      message: 'Skrip Google Apps Script Anda masih versi lama sehingga belum mengenali perintah pengiriman tabel Jadwal_Guru.',
+      hint: 'Salin Code.gs terbaru (v5) dari panel Panduan Izin Apps Script, jalankan otorisasiIzinDriveDanSheets() sekali, lalu Deploy → Kelola deployment → Edit → Versi baru.',
+    });
+    return;
+  }
+  const spreadsheetUrl =
+    typeof data.spreadsheetUrl === 'string' && isValidSafeHttpUrl(data.spreadsheetUrl)
+      ? data.spreadsheetUrl
+      : settings.sheetsSpreadsheetUrl || undefined;
+  const scheduleTabPresent = data.scheduleTabPresent === true || Boolean(written.Jadwal_Guru);
+
+  const summaryParts = ['Jadwal_Guru', 'Mata_Pelajaran', 'Acara_Khusus'].map((tab) => {
+    const info = written[tab];
+    if (info === undefined) return `${tab}: dilewati`;
+    if (typeof info === 'number') return `${tab}: +${info} baris`;
+    return `${tab}: +${info.added ?? 0} baru (${info.skippedExisting ?? 0} lama aman)`;
+  });
+
+  appendAuditLog({
+    category: 'schedule',
+    action: 'Kirim tabel jadwal guru & mapel ke Google Spreadsheet',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'spreadsheet',
+    targetName: 'Jadwal_Guru / Mata_Pelajaran / Acara_Khusus',
+    detail: summaryParts.join(' · '),
+    status: 'ok',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: true,
+    message: `Tabel Jadwal_Guru, Mata_Pelajaran, dan Acara_Khusus berhasil dikirim secara Append-Only (${summaryParts.join(' · ')}). Data lama tidak diubah.`,
+    written,
+    scheduleTabPresent,
+    spreadsheetUrl,
+  });
+});
+
+app.post('/api/sheets/pull-schedules', requireRole('admin'), async (req: AuthenticatedRequest, res: Response) => {
+  const settings = loadSettings();
+  const webhookUrl = String(settings.appsScriptWebhookUrl ?? '').trim();
+  const diag = diagnoseAppsScriptUrl(webhookUrl);
+  if (!diag.ok) {
+    res.status(400).json({
+      ok: false,
+      message: diag.error || 'URL Web App Google Apps Script belum valid.',
+      hint: diag.hint,
+    });
+    return;
+  }
+
+  const result = await fetchAppsScriptJson(
+    webhookUrl,
+    {
+      action: 'pull_schedules',
+      ...(settings.sheetsSecret ? { secret: settings.sheetsSecret } : {}),
+    },
+    30000
+  );
+
+  if (!result.ok) {
+    res.json({
+      ok: false,
+      message: result.error || 'Gagal menarik jadwal guru dari Google Spreadsheet.',
+      hint: result.hint,
+    });
+    return;
+  }
+
+  const rows = Array.isArray(result.data?.jadwalGuru)
+    ? (result.data!.jadwalGuru as Array<Record<string, unknown>>)
+    : [];
+
+  if (rows.length === 0) {
+    res.json({
+      ok: true,
+      added: 0,
+      updated: 0,
+      skipped: 0,
+      errors: [],
+      totalSchedules: (loadStore().teacherSchedules ?? []).length,
+      message: 'Tab Jadwal_Guru di Spreadsheet belum berisi baris jadwal (atau belum dibuat). Gunakan tombol "Kirim ke Spreadsheet" setelah mode Append-Only aktif.',
+    });
+    return;
+  }
+
+  const store = loadStore();
+  const teachers = store.people.filter((p) => p.type === 'guru');
+  const { entries, errors } = parseImportedScheduleRows(rows, teachers, store.users);
+
+  let added = 0;
+  let updated = 0;
+  const existing = [...(store.teacherSchedules ?? [])];
+  for (const incoming of entries) {
+    const idx = existing.findIndex(
+      (cur) =>
+        (incoming.id && cur.id === incoming.id) ||
+        (cur.teacherName.trim().toLowerCase() === incoming.teacherName.trim().toLowerCase() &&
+          cur.dayOfWeek === incoming.dayOfWeek &&
+          cur.className.trim().toLowerCase() === incoming.className.trim().toLowerCase() &&
+          cur.startTime === incoming.startTime)
+    );
+    if (idx >= 0) {
+      existing[idx] = { ...incoming, id: existing[idx].id, createdAt: existing[idx].createdAt };
+      updated += 1;
+    } else {
+      existing.push(incoming);
+      added += 1;
+    }
+  }
+  store.teacherSchedules = existing;
+  saveStore(store, true);
+
+  appendAuditLog({
+    category: 'schedule',
+    action: 'Tarik tabel Jadwal_Guru dari Google Spreadsheet',
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule',
+    targetName: 'Jadwal_Guru',
+    detail: `+${added} baru, ${updated} diperbarui, ${errors.length} dilewati.`,
+    status: errors.length > 0 ? 'warning' : 'ok',
+    ip: req.ip,
+  });
+
+  res.json({
+    ok: true,
+    added,
+    updated,
+    skipped: errors.length,
+    errors: errors.slice(0, 20),
+    totalSchedules: store.teacherSchedules.length,
+    message: `Berhasil menarik dari tab Jadwal_Guru: +${added} baru, ${updated} diperbarui${errors.length > 0 ? `, ${errors.length} dilewati` : ''}.`,
+  });
 });
 
 app.post('/api/schedule-overrides', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
@@ -6450,14 +7539,43 @@ app.put('/api/schedule-overrides/:id', requireRole('admin'), (req: Authenticated
   list[idx] = updated;
   store.scheduleOverrides = list;
   saveStore(store, true);
+  appendAuditLog({
+    category: 'schedule',
+    action: `Ubah acara khusus: ${updated.title}`,
+    actorId: req.session!.userId,
+    actorName: req.session!.name,
+    actorRole: req.session!.role,
+    targetType: 'schedule_override',
+    targetId: updated.id,
+    targetName: updated.title,
+    detail: `${updated.date} · ${SCHEDULE_OVERRIDE_TYPE_LABELS[updated.type]}`,
+    status: 'ok',
+    ip: req.ip,
+  });
   res.json({ ok: true, override: updated });
 });
 
 app.delete('/api/schedule-overrides/:id', requireRole('admin'), (req: AuthenticatedRequest, res: Response) => {
   const id = req.params.id;
   const store = loadStore();
+  const removed = (store.scheduleOverrides ?? []).find((o) => o.id === id);
   store.scheduleOverrides = (store.scheduleOverrides ?? []).filter((o) => o.id !== id);
   saveStore(store, true);
+  if (removed) {
+    appendAuditLog({
+      category: 'schedule',
+      action: `Hapus acara khusus: ${removed.title}`,
+      actorId: req.session!.userId,
+      actorName: req.session!.name,
+      actorRole: req.session!.role,
+      targetType: 'schedule_override',
+      targetId: id,
+      targetName: removed.title,
+      detail: `${removed.date}`,
+      status: 'warning',
+      ip: req.ip,
+    });
+  }
   res.json({ ok: true });
 });
 

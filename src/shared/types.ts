@@ -305,6 +305,8 @@ export interface SheetSyncCounts {
   pengguna: number;
   logWa: number;
   pengaturan: number;
+  jadwalGuru?: number;
+  acaraKhusus?: number;
 }
 
 export interface DailyDriveArchiveEntry {
@@ -328,7 +330,7 @@ export interface DailyDriveArchiveEntry {
   updatedAt: string;
 }
 
-export type SheetsSyncMode = 'read_only' | 'append_only';
+export type SheetsSyncMode = 'read_only' | 'append_only' | 'two_way';
 
 export type AutoBackupFrequency = 'hourly' | 'every_6h' | 'daily' | 'weekly';
 

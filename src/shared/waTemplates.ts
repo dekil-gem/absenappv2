@@ -7,16 +7,18 @@ import {
   parseLessonSession,
   resolveDailyAttendance,
 } from './rules';
+import { DAY_OF_WEEK_LABELS, getDayOfWeekFromIsoDate } from './schedules';
 import type {
   AttendanceRecord,
   LessonSessionId,
   LessonSessionSchedule,
   PersonRecord,
+  TeacherScheduleEntry,
 } from './types';
 
 export interface WaPreviewDraft {
   id: string;
-  kind: 'teacher_schedule' | 'homeroom_recap';
+  kind: 'teacher_schedule' | 'homeroom_recap' | 'principal_recap';
   recipientName: string;
   recipientPhone: string;
   normalizedPhone: string;
@@ -66,6 +68,7 @@ export function buildTeacherScheduleReminderDrafts(params: {
   people: PersonRecord[];
   attendance: AttendanceRecord[];
   lessonSessions?: LessonSessionSchedule[];
+  teacherSchedules?: TeacherScheduleEntry[];
   customNote?: string;
 }): WaPreviewDraft[] {
   const sessions = getLessonSessionMetaList(params.lessonSessions).filter(
@@ -81,6 +84,10 @@ export function buildTeacherScheduleReminderDrafts(params: {
     : sessions.map((s) => `• *${s.shortLabel}*: ${s.timeHint} WIB`);
 
   const dateLabel = formatIndoDate(params.date);
+  const dayOfWeek = getDayOfWeekFromIsoDate(params.date);
+  const dayLabel = DAY_OF_WEEK_LABELS[dayOfWeek] ?? '';
+  const allSchedules = params.teacherSchedules ?? [];
+
   const dayAttByPerson = new Map<string, AttendanceRecord[]>();
   for (const rec of params.attendance) {
     if (rec.date !== params.date) continue;
@@ -101,9 +108,33 @@ export function buildTeacherScheduleReminderDrafts(params: {
     const unitLine = teacher.className?.trim() || 'Dewan Guru';
     const cleanPhone = normalizePhoneWA(teacher.phone ?? '');
 
+    // Match teacher's actual daily schedule if configured
+    const todayEntries = allSchedules
+      .filter(
+        (s) =>
+          s.active &&
+          s.dayOfWeek === dayOfWeek &&
+          (s.personId === teacher.id ||
+            s.teacherName.trim().toLowerCase() === teacher.name.trim().toLowerCase())
+      )
+      .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+    const effectiveScheduleLines =
+      todayEntries.length > 0
+        ? todayEntries.map(
+            (e) =>
+              `• *${e.startTime}–${e.endTime} WIB* · ${e.className}${e.subject ? ` (${e.subject})` : ''}`
+          )
+        : scheduleSummaryLines;
+
+    const badgeText =
+      todayEntries.length > 0
+        ? `${todayEntries.length} kelas ${dayLabel}`
+        : attStatus;
+
     const lines = [
       `Assalamu'alaikum Wr. Wb.`,
-      `*Pengingat Jadwal Mengajar — ${params.schoolName}*`,
+      `*Pengingat Jadwal Mengajar Pagi — ${params.schoolName}*`,
       ``,
       `Yth. *${teacher.name}*`,
       `Hari/Tanggal: ${dateLabel}`,
@@ -111,8 +142,10 @@ export function buildTeacherScheduleReminderDrafts(params: {
       `Unit: ${unitLine}`,
       `Status Kehadiran Hari Ini: *${attStatus}*`,
       ``,
-      `*Jadwal Sesi Aktif:*`,
-      ...scheduleSummaryLines,
+      todayEntries.length > 0
+        ? `*Jadwal Mengajar Anda (${dayLabel}, ${todayEntries.length} sesi):*`
+        : `*Jadwal Sesi Aktif:*`,
+      ...effectiveScheduleLines,
       ``,
       `Mohon lakukan *Scan QR / Absen Mandiri* tepat waktu sebelum jam mengajar dimulai dan catat kehadiran siswa pada sesi kelas terkait.`,
     ];
@@ -129,13 +162,107 @@ export function buildTeacherScheduleReminderDrafts(params: {
       recipientPhone: teacher.phone || '',
       normalizedPhone: cleanPhone,
       hasPhone: Boolean(cleanPhone),
-      subtitle: teacher.subject?.trim() || unitLine,
-      badgeText: attStatus,
+      subtitle:
+        todayEntries.length > 0
+          ? `${todayEntries.length} kelas hari ini · ${teacher.subject?.trim() || unitLine}`
+          : teacher.subject?.trim() || unitLine,
+      badgeText,
       message,
       waMeUrl: cleanPhone ? buildWaMeUrl(cleanPhone, message) : '',
     };
   });
 }
+
+/**
+ * Generates an executive daily recap message for the Principal (Kepala Madrasah),
+ * strictly separating Siswa, Dewan Guru, and Staf TU / Tendik metrics.
+ */
+export function buildPrincipalDailyRecapDraft(params: {
+  schoolName: string;
+  principalName: string;
+  principalPhone?: string;
+  date: string;
+  people: PersonRecord[];
+  attendance: AttendanceRecord[];
+  lessonSessions?: LessonSessionSchedule[];
+  customNote?: string;
+}): WaPreviewDraft {
+  const dateLabel = formatIndoDate(params.date);
+  const dayAttByPerson = new Map<string, AttendanceRecord[]>();
+  for (const rec of params.attendance) {
+    if (rec.date !== params.date) continue;
+    const list = dayAttByPerson.get(rec.personId);
+    if (list) list.push(rec);
+    else dayAttByPerson.set(rec.personId, [rec]);
+  }
+
+  const computeGroup = (type: PersonRecord['type']) => {
+    const group = params.people.filter((p) => p.active && p.type === type);
+    let present = 0;
+    let late = 0;
+    let leave = 0;
+    let alpha = 0;
+    let pending = 0;
+    for (const p of group) {
+      const recs = dayAttByPerson.get(p.id);
+      const resolved = recs ? resolveDailyAttendance(recs, params.lessonSessions) : null;
+      const st = resolved?.status ?? '';
+      if (st === 'Hadir' || st === 'Pulang') present += 1;
+      else if (st === 'Terlambat') late += 1;
+      else if (st === 'Izin' || st === 'Sakit') leave += 1;
+      else if (st === 'Alpha') alpha += 1;
+      else pending += 1;
+    }
+    const rate =
+      group.length > 0 ? Math.round(((present + late) / group.length) * 1000) / 10 : 0;
+    return { total: group.length, present, late, leave, alpha, pending, rate };
+  };
+
+  const siswa = computeGroup('siswa');
+  const guru = computeGroup('guru');
+  const tendik = computeGroup('tendik');
+  const cleanPhone = normalizePhoneWA(params.principalPhone ?? '');
+  const recipName = params.principalName?.trim() || 'Kepala Madrasah';
+
+  const lines = [
+    `Assalamu'alaikum Wr. Wb.`,
+    `*Laporan Harian Eksekutif — ${params.schoolName}*`,
+    ``,
+    `Yth. *${recipName}* (Kepala Madrasah)`,
+    `Hari/Tanggal: ${dateLabel}`,
+    ``,
+    `*1. Kehadiran Siswa (${siswa.total} orang)*`,
+    `• Hadir/Pulang: ${siswa.present} · Terlambat: ${siswa.late} · Izin/Sakit: ${siswa.leave} · Alpha: ${siswa.alpha} · Belum: ${siswa.pending}`,
+    `• Persentase Hadir: *${siswa.rate}%*`,
+    ``,
+    `*2. Kehadiran Dewan Guru (${guru.total} orang)*`,
+    `• Hadir/Pulang: ${guru.present} · Terlambat: ${guru.late} · Izin/Sakit: ${guru.leave} · Alpha: ${guru.alpha} · Belum: ${guru.pending}`,
+    `• Persentase Hadir: *${guru.rate}%*`,
+    ``,
+    `*3. Kehadiran Staf TU / Tendik (${tendik.total} orang)*`,
+    `• Hadir/Pulang: ${tendik.present} · Terlambat: ${tendik.late} · Izin/Sakit: ${tendik.leave} · Alpha: ${tendik.alpha} · Belum: ${tendik.pending}`,
+    `• Persentase Hadir: *${tendik.rate}%*`,
+  ];
+  if (params.customNote?.trim()) {
+    lines.push(``, `_Catatan: ${params.customNote.trim()}_`);
+  }
+  lines.push(``, `Demikian ringkasan resmi harian. Wassalamu'alaikum Wr. Wb.`);
+
+  const message = lines.join('\n');
+  return {
+    id: `principal_${params.date}`,
+    kind: 'principal_recap',
+    recipientName: recipName,
+    recipientPhone: params.principalPhone || '',
+    normalizedPhone: cleanPhone,
+    hasPhone: Boolean(cleanPhone),
+    subtitle: `Ringkasan Siswa (${siswa.rate}%) · Guru (${guru.rate}%) · Tendik (${tendik.rate}%)`,
+    badgeText: `Kepala Madrasah`,
+    message,
+    waMeUrl: cleanPhone ? buildWaMeUrl(cleanPhone, message) : '',
+  };
+}
+
 
 export function buildHomeroomDailyRecapDrafts(params: {
   schoolName: string;

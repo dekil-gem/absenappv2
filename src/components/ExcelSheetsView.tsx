@@ -45,6 +45,10 @@ interface TestResult {
   spreadsheetName?: string;
   spreadsheetUrl?: string;
   sheetNames?: string[];
+  scriptVersion?: string;
+  latestScriptVersion?: string;
+  isLegacyScript?: boolean;
+  scheduleTabPresent?: boolean;
   message: string;
   hint?: string;
 }
@@ -142,7 +146,10 @@ export function ExcelSheetsView() {
   const [showScript, setShowScript] = useState(true);
   const [subTab, setSubTab] = useState<'sync' | 'tabs' | 'pull' | 'drive' | 'script'>('sync');
   const [scriptCode, setScriptCode] = useState('');
+  const [manifestJson, setManifestJson] = useState('');
+  const [scriptVersion, setScriptVersion] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedManifest, setCopiedManifest] = useState(false);
   const [dirtyConfig, setDirtyConfig] = useState(false);
 
   const [driveAutoArchive, setDriveAutoArchive] = useState(Boolean(staffSettings?.sheetsDriveAutoArchive));
@@ -162,10 +169,16 @@ export function ExcelSheetsView() {
 
   const fetchScriptTemplate = useCallback(async (mode: SheetsSyncMode, pf: boolean) => {
     try {
-      const res = await apiFetch<{ code: string }>(
+      const res = await apiFetch<{
+        code: string;
+        manifestJson?: string;
+        scriptVersion?: string;
+      }>(
         `/api/sheets/apps-script-code?mode=${encodeURIComponent(mode)}&protectFormat=${pf ? 'true' : 'false'}`
       );
       setScriptCode(res.code);
+      if (res.manifestJson) setManifestJson(res.manifestJson);
+      if (res.scriptVersion) setScriptVersion(res.scriptVersion);
     } catch {
       // silent fallback
     }
@@ -520,6 +533,17 @@ export function ExcelSheetsView() {
       window.setTimeout(() => setCopiedCode(false), 1800);
     } catch {
       toast('Gagal menyalin otomatis. Blok kode lalu tekan Ctrl+C.', 'error');
+    }
+  };
+
+  const handleCopyManifest = async () => {
+    try {
+      await navigator.clipboard.writeText(manifestJson);
+      setCopiedManifest(true);
+      toast('Manifest appsscript.json (izin Drive & Sheets) disalin.', 'success');
+      window.setTimeout(() => setCopiedManifest(false), 1800);
+    } catch {
+      toast('Gagal menyalin otomatis. Blok teks JSON lalu tekan Ctrl+C.', 'error');
     }
   };
 
@@ -972,7 +996,7 @@ export function ExcelSheetsView() {
           </div>
 
           {/* Mode Selector */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
               type="button"
               disabled={!isAdmin}
@@ -982,17 +1006,17 @@ export function ExcelSheetsView() {
                 setDirtyConfig(true);
               }}
               className={`rounded-lg border p-3 text-left transition-colors disabled:opacity-70 ${
-                isReadOnlyDraft
+                syncMode === 'read_only'
                   ? 'border-emerald-500 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/40'
                   : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40'
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                <Lock className={`h-3.5 w-3.5 ${isReadOnlyDraft ? 'text-emerald-600' : 'text-slate-400'}`} />
-                Read-Only Sheet Sync
+                <Lock className={`h-3.5 w-3.5 ${syncMode === 'read_only' ? 'text-emerald-600' : 'text-slate-400'}`} />
+                Read-Only
               </div>
               <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                Hanya mengambil data referensi. Semua penulisan, timpa, dan reset ke Spreadsheet diblokir total.
+                Hanya membaca referensi. Penulisan &amp; timpa ke Spreadsheet diblokir total.
               </p>
             </button>
             <button
@@ -1003,17 +1027,38 @@ export function ExcelSheetsView() {
                 setDirtyConfig(true);
               }}
               className={`rounded-lg border p-3 text-left transition-colors disabled:opacity-70 ${
-                !isReadOnlyDraft
+                syncMode === 'append_only'
                   ? 'border-teal-500 bg-teal-50/70 dark:border-teal-700 dark:bg-teal-950/40'
                   : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40'
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
-                <ShieldCheck className={`h-3.5 w-3.5 ${!isReadOnlyDraft ? 'text-teal-600' : 'text-slate-400'}`} />
-                Append-Only (Tambah Baru)
+                <ShieldCheck className={`h-3.5 w-3.5 ${syncMode === 'append_only' ? 'text-teal-600' : 'text-slate-400'}`} />
+                Append-Only
               </div>
               <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                Membaca referensi &amp; menambah baris baru di bawah baris terakhir tanpa menimpa baris lama.
+                Membaca referensi &amp; menambah baris baru tanpa menimpa baris lama.
+              </p>
+            </button>
+            <button
+              type="button"
+              disabled={!isAdmin}
+              onClick={() => {
+                setSyncMode('two_way');
+                setDirtyConfig(true);
+              }}
+              className={`rounded-lg border p-3 text-left transition-colors disabled:opacity-70 ${
+                syncMode === 'two_way'
+                  ? 'border-sky-500 bg-sky-50/70 dark:border-sky-700 dark:bg-sky-950/40'
+                  : 'border-slate-200 bg-slate-50/50 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-950/40'
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <ShieldCheck className={`h-3.5 w-3.5 ${syncMode === 'two_way' ? 'text-sky-600' : 'text-slate-400'}`} />
+                Dua Arah (Two-Way)
+              </div>
+              <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                Tarik terbaru &amp; kirim semua tab data secara otomatis (perlu Code.gs terbaru).
               </p>
             </button>
           </div>
@@ -1324,10 +1369,32 @@ export function ExcelSheetsView() {
                   Tab terdeteksi: <span className="font-mono">{testResult.sheetNames.join(', ')}</span>
                 </p>
               )}
-              {testResult.hint && (
-                <p className="text-[11px] pt-1 border-t border-current/15">
-                  <strong>Saran perbaikan:</strong> {testResult.hint}
+              {testResult.ok && (
+                <p className="text-[11px] opacity-90">
+                  Status tabel <span className="font-mono font-semibold">Jadwal_Guru</span>:{' '}
+                  <strong>
+                    {testResult.scheduleTabPresent
+                      ? 'Sudah tersedia di Google Spreadsheet'
+                      : 'Belum dibuat (ubah ke mode Append-Only lalu klik "Kirim Tabel Jadwal ke Spreadsheet" di menu Jadwal Guru)'}
+                  </strong>
                 </p>
+              )}
+              {testResult.hint && (
+                <div className="text-[11px] pt-1.5 border-t border-current/15 space-y-1.5">
+                  <p>
+                    <strong>Saran perbaikan:</strong> {testResult.hint}
+                  </p>
+                  {testResult.isLegacyScript && (
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('script')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-400 bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-200 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200"
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                      Buka Panduan Izin Drive &amp; Code.gs Terbaru
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -1675,7 +1742,21 @@ export function ExcelSheetsView() {
               }`}
             >
               <p className="font-semibold">{driveResult.message}</p>
-              {driveResult.hint && <p className="text-[11px] opacity-90">{driveResult.hint}</p>}
+              {driveResult.hint && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] opacity-90">{driveResult.hint}</p>
+                  {!driveResult.ok && (
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('script')}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-800 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-200"
+                    >
+                      <Code2 className="h-3.5 w-3.5" />
+                      Salin Code.gs &amp; appsscript.json (Izin Drive)
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-3 pt-1">
                 {driveResult.spreadsheetUrl && (
                   <a href={driveResult.spreadsheetUrl} target="_blank" rel="noopener noreferrer" className="underline font-semibold inline-flex items-center gap-1">
@@ -1768,20 +1849,47 @@ export function ExcelSheetsView() {
 
         {showScript && (
           <div className="border-t border-slate-200 dark:border-slate-800 p-5 space-y-4">
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 space-y-1">
-              <p className="font-bold">Penting — Aktifkan Mode Permanen &amp; Arsip Harian Google Drive</p>
-              <p>
-                Jika Anda sudah pernah memasang skrip sebelumnya, silakan <strong>salin ulang kode di bawah</strong>, tempel menggantikan kode lama di Apps Script, lalu pilih <strong>Deploy → Kelola deployment → Edit (ikon pensil) → Versi: Versi baru → Deploy</strong>. Saat diminta Google, <strong>setujui izin Google Drive</strong> sekali saja agar aplikasi dapat membuat spreadsheet rekap harian otomatis &amp; mencatat tautannya ke tab <strong>Arsip_Harian</strong>.
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200 space-y-1.5">
+              <p className="font-bold">
+                Perbaikan Error Izin <span className="font-mono">DriveApp.createFolder</span> (Scope Google Drive)
               </p>
+              <p>
+                Jika muncul pesan error <em>"tidak punya izin memanggil DriveApp.createFolder"</em> (atau pesan izin serupa dalam bahasa Inggris/Mandarin), deployment Anda <strong>aktif</strong> tetapi Google belum memberi izin <strong>Google Drive</strong> pada skrip tersebut:
+              </p>
+              <ol className="list-decimal list-inside space-y-1 pt-0.5 leading-relaxed">
+                <li>Buka Google Spreadsheet → <strong>Ekstensi → Apps Script</strong>.</li>
+                <li>Ganti seluruh isi <strong>Code.gs</strong> dengan kode terbaru di bawah ({scriptVersion ? `versi ${scriptVersion}` : 'versi terbaru'}), lalu tekan <strong>Simpan</strong>.</li>
+                <li>Buka <strong>Setelan Proyek (ikon roda gigi)</strong> → centang <strong>Tampilkan file manifes "appsscript.json" di editor</strong> → buka <strong>appsscript.json</strong> dan pastikan berisi <span className="font-mono">oauthScopes</span> di bawah (termasuk <span className="font-mono">https://www.googleapis.com/auth/drive</span>).</li>
+                <li>Kembali ke <strong>Code.gs</strong>, pilih fungsi <strong>otorisasiIzinDriveDanSheets</strong> pada dropdown di bilah atas editor, klik <strong>Jalankan (Run)</strong> → <strong>Tinjau Izin</strong> → pilih akun Google → <strong>Lanjutan → Buka → Izinkan</strong>.</li>
+                <li>Klik <strong>Deploy → Kelola deployment → Edit (ikon pensil) → Versi: Versi baru → Deploy</strong>. Pastikan <strong>Jalankan sebagai: Saya</strong> dan <strong>Akses: Siapa saja</strong>.</li>
+              </ol>
             </div>
-            <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-              <li>Buka Google Spreadsheet milik madrasah, lalu klik menu <strong>Ekstensi → Apps Script</strong>.</li>
-              <li>Hapus kode bawaan di editor, lalu klik <strong>Salin Kode</strong> di bawah dan tempel seluruhnya, kemudian Simpan.</li>
-              <li>Klik <strong>Deploy → Deployment baru</strong> (atau <strong>Kelola deployment → Edit → Versi baru</strong> bila memperbarui).</li>
-              <li>Setel <strong>Jalankan sebagai: Saya</strong> dan <strong>Yang memiliki akses: Siapa saja (Anyone)</strong>, lalu klik Deploy &amp; izinkan akses.</li>
-              <li>Salin URL Web App yang berakhiran <span className="font-mono">/exec</span> ke kolom di atas, lalu klik <strong>Simpan Konfigurasi</strong>.</li>
-              <li>Klik <strong>Tes Koneksi Spreadsheet</strong> untuk memastikan tersambung, lalu klik <strong>Kirim Semua Data</strong>.</li>
-            </ol>
+
+            {manifestJson && (
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-mono font-semibold text-slate-800 dark:text-slate-100">
+                      appsscript.json (Manifest Izin Google Drive &amp; Sheets)
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Menjamin Google Apps Script selalu meminta scope <span className="font-mono">spreadsheets</span> &amp; <span className="font-mono">drive</span>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyManifest()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                  >
+                    {copiedManifest ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedManifest ? 'Manifest Tersalin' : 'Salin appsscript.json'}
+                  </button>
+                </div>
+                <pre className="max-h-48 overflow-auto rounded-lg bg-slate-950 text-emerald-200 p-3 text-[11px] leading-relaxed font-mono">
+                  {manifestJson}
+                </pre>
+              </div>
+            )}
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1811,6 +1919,17 @@ export function ExcelSheetsView() {
                       }`}
                     >
                       Mode Append-Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScriptModePreview('two_way')}
+                      className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors ${
+                        scriptModePreview === 'two_way'
+                          ? 'bg-sky-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      Mode Two-Way
                     </button>
                   </div>
                 </div>

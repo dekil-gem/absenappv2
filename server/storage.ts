@@ -17,7 +17,7 @@ import {
   setActiveTimeZone,
 } from '../src/shared/rules';
 import { DAY_OF_WEEK_LABELS, SCHEDULE_OVERRIDE_TYPE_LABELS } from '../src/shared/schedules';
-import { buildAllSpreadsheetTabs } from '../src/shared/sheetsSync';
+import { buildAllSpreadsheetTabs, buildServiceContactRows } from '../src/shared/sheetsSync';
 import type {
   AttendanceRecord,
   LeaveRequest,
@@ -1298,6 +1298,12 @@ export function syncExcelWorkbook(store: StoreData, settingsArg?: ServerSettings
     appendSheetWithHeaders(wb, 'Pengguna', tabs.Pengguna, ['Username', 'Nama', 'Peran', 'Kelas_Binaan', 'No_WA', 'Aktif', 'Diperbarui']);
     appendSheetWithHeaders(wb, 'Log_WA', tabs.Log_WA, ['ID', 'Waktu', 'Penerima', 'No_WA', 'Kategori', 'Provider', 'Status', 'Pesan', 'Detail']);
     appendSheetWithHeaders(wb, 'Pengaturan', tabs.Pengaturan, ['Kunci', 'Nilai']);
+    appendSheetWithHeaders(
+      wb,
+      'Kontak_Layanan',
+      buildServiceContactRows(settings).map((r) => ({ ...r })),
+      ['ID', 'Kategori', 'Tingkat', 'Label', 'Nama', 'No_WA', 'Diperbarui']
+    );
 
     const scheduleRows = (store.teacherSchedules ?? []).map((s) => ({
       ID: s.id,

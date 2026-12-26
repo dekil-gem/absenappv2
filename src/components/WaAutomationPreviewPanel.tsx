@@ -8,7 +8,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../lib/api';
 import {
   buildWaMeUrl,
@@ -16,9 +16,10 @@ import {
   getLessonSessionMetaList,
   getTodayDateString,
 } from '../shared/rules';
-import type { LessonSessionId } from '../shared/types';
+import type { LessonSessionId, TeacherScheduleEntry } from '../shared/types';
 import {
   buildHomeroomDailyRecapDrafts,
+  buildPrincipalDailyRecapDraft,
   buildTeacherScheduleReminderDrafts,
   tokenizeWaInline,
   type WaPreviewDraft,
@@ -26,7 +27,7 @@ import {
 import { ConfirmDialog } from './ConfirmDialog';
 import { usePortal } from './PortalContext';
 
-type PreviewMode = 'teacher_schedule' | 'homeroom_recap';
+type PreviewMode = 'teacher_schedule' | 'homeroom_recap' | 'principal_recap';
 type PhoneFilter = 'all' | 'ready' | 'missing';
 
 function WaBubbleText({ text }: { text: string }) {
@@ -73,6 +74,21 @@ export function WaAutomationPreviewPanel() {
   const [editedMessageMap, setEditedMessageMap] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
+  const [teacherSchedules, setTeacherSchedules] = useState<TeacherScheduleEntry[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ schedules?: TeacherScheduleEntry[] }>('/api/schedules')
+      .then((res) => {
+        if (active && Array.isArray(res.schedules)) setTeacherSchedules(res.schedules);
+      })
+      .catch(() => {
+        /* ignore if unavailable */
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const sessionMeta = useMemo(
     () => getLessonSessionMetaList(settings.lessonSessions),
@@ -80,6 +96,20 @@ export function WaAutomationPreviewPanel() {
   );
 
   const rawDrafts: WaPreviewDraft[] = useMemo(() => {
+    if (mode === 'principal_recap') {
+      return [
+        buildPrincipalDailyRecapDraft({
+          schoolName: settings.schoolName,
+          principalName: settings.principalName,
+          principalPhone: (settings as { principalPhone?: string }).principalPhone || '',
+          date,
+          people,
+          attendance,
+          lessonSessions: settings.lessonSessions,
+          customNote,
+        }),
+      ];
+    }
     if (mode === 'teacher_schedule') {
       return buildTeacherScheduleReminderDrafts({
         schoolName: settings.schoolName,
@@ -88,6 +118,7 @@ export function WaAutomationPreviewPanel() {
         people,
         attendance,
         lessonSessions: settings.lessonSessions,
+        teacherSchedules,
         customNote,
       });
     }
@@ -102,13 +133,13 @@ export function WaAutomationPreviewPanel() {
     });
   }, [
     mode,
-    settings.schoolName,
-    settings.lessonSessions,
+    settings,
     date,
     teacherSession,
     recapSession,
     people,
     attendance,
+    teacherSchedules,
     customNote,
   ]);
 
@@ -233,7 +264,7 @@ export function WaAutomationPreviewPanel() {
           </p>
         </div>
 
-        <div className="inline-flex rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800 self-start">
+        <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800 self-start">
           <button
             type="button"
             onClick={() => {
@@ -247,7 +278,7 @@ export function WaAutomationPreviewPanel() {
             }`}
           >
             <UserCheck className="h-3.5 w-3.5" />
-            Pengingat Jadwal Guru
+            Pengingat Guru
           </button>
           <button
             type="button"
@@ -263,6 +294,21 @@ export function WaAutomationPreviewPanel() {
           >
             <Users className="h-3.5 w-3.5" />
             Rekap Wali Kelas
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('principal_recap');
+              setSelectedId('');
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold chart-chip-transition whitespace-nowrap ${
+              mode === 'principal_recap'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            <CheckCheck className="h-3.5 w-3.5" />
+            Rekap Kepsek
           </button>
         </div>
       </div>

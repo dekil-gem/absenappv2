@@ -405,3 +405,14 @@ html[data-ui-style="ultra"] .accent-bg:hover {
 .card-print-only {
   display: none;
 }
+
+.schedule-print-only {
+  display: none;
+}
+
+@media print {
+  .schedule-print-only {
+    display: block !important;
+  }
+}
+

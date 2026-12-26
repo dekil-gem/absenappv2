@@ -291,7 +291,7 @@
     "pengguna": true,
     "pengaturan": true
   },
-  "sheetsLastPullAt": "2026-12-25T10:33:04.138Z",
+  "sheetsLastPullAt": "2026-12-25T12:52:02.461Z",
   "sheetsLastPullOk": true,
   "sheetsLastPullMessage": "Read-Only Sync berhasil dari \"db_absenqr\" (Siswa 898, Guru 53, Tendik 8, Absensi 0 · +19/52 direktori, +0 absensi).",
   "sheetsLastPullSummary": {
@@ -348,8 +348,8 @@
   "watchlistAlphaThreshold": 2,
   "watchlistLateThreshold": 3,
   "watchlistWindowDays": 30,
-  "updatedAt": "2026-12-25T10:33:45.560Z",
-  "version": 19,
+  "updatedAt": "2026-12-25T12:52:03.975Z",
+  "version": 21,
   "themeScheduleMode": "manual",
   "themeDayStart": "06:00",
   "themeNightStart": "18:00",

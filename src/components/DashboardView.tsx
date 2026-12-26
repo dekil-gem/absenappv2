@@ -2184,6 +2184,7 @@ export function DashboardView({
         {dashTab === 'overview' && session?.role === 'admin' && (
           <ReadOnlySyncMonitorPanel
             onOpenSettings={() => onJumpTab('excel')}
+            onOpenSchedules={() => onJumpTab('schedules')}
             surfaceClass={surfaceClass}
           />
         )}

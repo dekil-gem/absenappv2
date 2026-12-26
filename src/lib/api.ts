@@ -11,6 +11,7 @@ export function getMemoryToken(): string | null {
 
 export interface ApiError extends Error {
   status?: number;
+  code?: string;
 }
 
 export async function apiFetch<T = unknown>(
@@ -53,6 +54,9 @@ export async function apiFetch<T = unknown>(
         : `Permintaan gagal (HTTP ${res.status})`;
     const err = new Error(errMsg) as ApiError;
     err.status = res.status;
+    if (typeof data === 'object' && data && 'code' in data && (data as { code?: unknown }).code) {
+      err.code = String((data as { code: unknown }).code);
+    }
     throw err;
   }
 

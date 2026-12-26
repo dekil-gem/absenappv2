@@ -3,13 +3,21 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { createDefaultSettings } from './rules';
 import {
+  APPS_SCRIPT_MANIFEST_JSON,
+  APPS_SCRIPT_VERSION,
   buildAppsScriptTemplateCode,
   buildClassRecapRows,
   buildDailyDriveArchivePayload,
   buildFullSpreadsheetPayload,
+  buildScheduleSpreadsheetPayload,
+  buildServiceContactRows,
+  buildServiceContactSettingsRows,
+  buildServiceContactsSpreadsheetPayload,
   countTotalSpreadsheetRows,
+  diagnoseAppsScriptError,
   diagnoseAppsScriptUrl,
   mergeDriveArchiveEntries,
+  parseServiceContactsFromSheetRows,
   parseSettingsFromSheetRows,
 } from './sheetsSync';
 import type { StoreData } from './types';
@@ -592,4 +600,161 @@ test('buildAppsScriptTemplateCode with readOnly and protectFormat rejects all wr
   assert.equal(formatCalls, 0);
   assert.equal(writeCalls, 1);
 });
+
+test('diagnoseAppsScriptError detects DriveApp permission errors and manifest declares Drive scope', () => {
+  const zhDiag = diagnoseAppsScriptError(
+    '你沒有呼叫「DriveApp.createFolder」的權限。必要權限：https://www.googleapis.com/auth/drive。'
+  );
+  assert.equal(zhDiag.code, 'DRIVE_PERMISSION_REQUIRED');
+  assert.equal(zhDiag.hint.includes('otorisasiIzinDriveDanSheets'), true);
+
+  const enDiag = diagnoseAppsScriptError('You do not have permission to call DriveApp.createFolder');
+  assert.equal(enDiag.code, 'DRIVE_PERMISSION_REQUIRED');
+
+  const manifest = JSON.parse(APPS_SCRIPT_MANIFEST_JSON) as { oauthScopes: string[] };
+  assert.equal(manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive'), true);
+  assert.equal(manifest.oauthScopes.includes('https://www.googleapis.com/auth/spreadsheets'), true);
+
+  const code = buildAppsScriptTemplateCode(false);
+  assert.equal(code.includes(APPS_SCRIPT_VERSION), true);
+  assert.equal(code.includes('function otorisasiIzinDriveDanSheets()'), true);
+  assert.equal(code.includes('DRIVE_PERMISSION_REQUIRED'), true);
+});
+
+test('buildScheduleSpreadsheetPayload includes Jadwal_Guru, Mata_Pelajaran, Acara_Khusus and read-only blocks upsert_schedules', () => {
+  const settings = createDefaultSettings();
+  const store = makeSampleStore();
+  store.teacherSchedules = [
+    {
+      id: 'sch-1',
+      teacherName: 'Ust. Cecep Maulana',
+      dayOfWeek: 1,
+      startTime: '13:00',
+      endTime: '14:30',
+      className: 'X IPA 1',
+      subject: 'Matematika',
+      active: true,
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+  store.scheduleOverrides = [
+    {
+      id: 'ov-1',
+      date: '2026-12-28',
+      type: 'acara_khusus',
+      title: 'Rapat Guru',
+      teacherIds: [],
+      classNames: [],
+      startTime: '08:00',
+      endTime: '11:00',
+      note: '',
+      active: true,
+      createdBy: 'Admin',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
+  const payload = buildScheduleSpreadsheetPayload(store, settings, 'Admin');
+  assert.equal(payload.action, 'upsert_schedules');
+  assert.equal(payload.appendOnly, true);
+  assert.equal(payload.preserveExisting, true);
+  assert.deepEqual(Object.keys(payload.tabs), ['Jadwal_Guru', 'Mata_Pelajaran', 'Acara_Khusus']);
+  assert.equal(payload.tabs.Jadwal_Guru.length, 1);
+  assert.equal(payload.tabs.Mata_Pelajaran.length, 1);
+  assert.equal(payload.tabs.Acara_Khusus.length, 1);
+
+  const code = buildAppsScriptTemplateCode(false, { readOnly: true, protectFormat: true });
+  assert.equal(code.includes("action === 'pull_schedules'"), true);
+  assert.equal(code.includes("action === 'upsert_schedules'"), true);
+  assert.equal(code.includes('scheduleTabPresent'), true);
+
+  let writeCalls = 0;
+  const mockSheet = {
+    getName: () => 'Siswa',
+    getLastRow: () => 1,
+    getDataRange: () => ({ getDisplayValues: () => [['NISN', 'Nama']] }),
+    getRange: () => ({
+      setNumberFormat: () => {},
+      setFontWeight: () => {},
+      setBackground: () => {},
+      setFontColor: () => {},
+      setValues: () => { writeCalls++; },
+    }),
+    setFrozenRows: () => {},
+  };
+  const mockSs = {
+    getSheetByName: (name: string) => (name === 'Siswa' ? mockSheet : null),
+    insertSheet: () => mockSheet,
+    getSheets: () => [mockSheet],
+    getName: () => 'DB Referensi',
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/test',
+  };
+  const sandbox = {
+    SpreadsheetApp: { getActiveSpreadsheet: () => mockSs },
+    ContentService: {
+      MimeType: { JSON: 'json' },
+      createTextOutput: (txt: string) => ({ setMimeType: () => JSON.parse(txt) }),
+    },
+    Utilities: { formatDate: () => '2026-12-25 09:00:00' },
+    console,
+    Date,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Math,
+    JSON,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+  const api = sandbox as unknown as {
+    doPost: (e: { postData: { contents: string } }) => Record<string, unknown>;
+  };
+
+  const ping = api.doPost({ postData: { contents: JSON.stringify({ action: 'ping' }) } });
+  assert.equal(ping.ok, true);
+  assert.equal(ping.scheduleTabPresent, false);
+
+  const blocked = api.doPost({
+    postData: { contents: JSON.stringify({ action: 'upsert_schedules', tabs: payload.tabs }) },
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.blockedByReadOnly, true);
+  assert.equal(writeCalls, 0);
+});
+
+test('service contacts export and parse cleanly for both Kontak_Layanan and human-readable Pengaturan rows', () => {
+  const settings = createDefaultSettings();
+  const rows = buildServiceContactRows(settings);
+  assert.equal(rows.length, 6);
+  assert.equal(rows.find((r) => r.ID === 'BPBK-X')?.Nama, 'Ajay Sanjaya, S.H.I');
+  assert.equal(rows.find((r) => r.ID === 'BPBK-X')?.No_WA, '085251663662');
+  assert.equal(rows.find((r) => r.ID === 'BEND-XI')?.Nama, 'Ade Rohmatul Umah');
+  assert.equal(rows.find((r) => r.ID === 'BEND-XI')?.No_WA, '085294950012');
+
+  const editedRows = rows.map((r) =>
+    r.ID === 'BPBK-X' ? { ...r, No_WA: '085200000001' } : r
+  );
+  const parsedFromTab = parseServiceContactsFromSheetRows(editedRows as unknown as Array<Record<string, unknown>>);
+  assert.equal(parsedFromTab.counselorContacts?.find((c) => c.level === 'X')?.phone, '085200000001');
+  assert.equal(parsedFromTab.treasurerContacts?.find((t) => t.level === 'XII')?.phone, '085624455941');
+
+  const settingRows = buildServiceContactSettingsRows(settings);
+  const updatedSettingRows = settingRows.map((r) =>
+    r.Kunci === 'Bendahara Kelas 10 WA' ? { ...r, Nilai: '082199998888' } : r
+  );
+  const parsedFromSettings = parseSettingsFromSheetRows(updatedSettingRows);
+  const parsedTreasurers = parsedFromSettings.patch.treasurerContacts as Array<{ level: string; phone: string }>;
+  assert.equal(parsedTreasurers.find((t) => t.level === 'X')?.phone, '082199998888');
+
+  const payload = buildServiceContactsSpreadsheetPayload(settings, 'Admin');
+  assert.equal(payload.action, 'upsert_service_contacts');
+  assert.equal(payload.tabs.Kontak_Layanan.length, 6);
+  assert.equal(payload.tabs.Pengaturan.length, 14);
+});
+
+
 

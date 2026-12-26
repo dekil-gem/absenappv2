@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Send,
   ShieldCheck,
   Trash2,
   Upload,
@@ -523,6 +524,72 @@ export function SettingsView({ initialSubTab }: { initialSubTab?: string }) {
       ? form.treasurerContacts
       : DEFAULT_TREASURER_CONTACTS;
 
+  const [contactSyncBusy, setContactSyncBusy] = useState<'export' | 'push' | 'pull' | null>(null);
+  const [contactSyncMsg, setContactSyncMsg] = useState<{
+    ok: boolean;
+    text: string;
+    hint?: string;
+  } | null>(null);
+
+  const handleExportServiceContacts = async () => {
+    setContactSyncBusy('export');
+    try {
+      await apiDownloadFile('/api/settings/service-contacts/export', 'kontak_bpbk_bendahara.xlsx');
+      toast('Daftar kontak BP-BK & Bendahara berhasil diunduh ke Excel (.xlsx).', 'success');
+    } catch (err) {
+      toast((err as Error).message || 'Gagal mengunduh file Excel kontak.', 'error');
+    } finally {
+      setContactSyncBusy(null);
+    }
+  };
+
+  const handlePushServiceContacts = async () => {
+    setContactSyncBusy('push');
+    setContactSyncMsg(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        blockedByReadOnly?: boolean;
+        message: string;
+        hint?: string;
+      }>('/api/sheets/push-service-contacts', { method: 'POST', body: JSON.stringify({}) });
+      setContactSyncMsg({ ok: res.ok, text: res.message, hint: res.hint });
+      toast(res.message, res.ok ? 'success' : res.blockedByReadOnly ? 'info' : 'error');
+    } catch (err) {
+      const msg = (err as Error).message || 'Gagal mengirim kontak ke Spreadsheet.';
+      setContactSyncMsg({ ok: false, text: msg });
+      toast(msg, 'error');
+    } finally {
+      setContactSyncBusy(null);
+    }
+  };
+
+  const handlePullServiceContacts = async () => {
+    setContactSyncBusy('pull');
+    setContactSyncMsg(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        message: string;
+        hint?: string;
+        settings?: ClientSettings;
+      }>('/api/sheets/pull-service-contacts', { method: 'POST' });
+      setContactSyncMsg({ ok: res.ok, text: res.message, hint: res.hint });
+      if (res.ok && res.settings) {
+        setStaffSettingsLocal(res.settings);
+        setForm(res.settings);
+        setIsDirty(false);
+      }
+      toast(res.message, res.ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = (err as Error).message || 'Gagal menarik kontak dari Spreadsheet.';
+      setContactSyncMsg({ ok: false, text: msg });
+      toast(msg, 'error');
+    } finally {
+      setContactSyncBusy(null);
+    }
+  };
+
   return (
     <div className="space-y-5 max-w-5xl mx-auto">
       {/* Clean, Calm Header */}
@@ -1023,14 +1090,60 @@ export function SettingsView({ initialSubTab }: { initialSubTab?: string }) {
 
             {/* Kontak Layanan Orang Tua: BP-BK & Bendahara (clean hairline-separated lists, no nested clutter) */}
             <section className={`${CARD_SURFACE} space-y-6`}>
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                  Kontak Layanan Portal Orang Tua
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Otomatis dihubungkan berdasarkan tingkat kelas siswa (X, XI, dan XII).
-                </p>
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Kontak Layanan Portal Orang Tua
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Otomatis dihubungkan berdasarkan tingkat kelas siswa (X, XI, dan XII). Dapat diubah langsung di sini, di file Excel (<span className="font-mono">Kontak_Layanan</span>), atau di Google Spreadsheet.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={contactSyncBusy !== null}
+                    onClick={() => void handleExportServiceContacts()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {contactSyncBusy === 'export' ? 'Menyiapkan...' : 'Excel (.xlsx)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={contactSyncBusy !== null}
+                    onClick={() => void handlePullServiceContacts()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 whitespace-nowrap"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${contactSyncBusy === 'pull' ? 'animate-spin' : ''}`} />
+                    {contactSyncBusy === 'pull' ? 'Menarik...' : 'Tarik dari Sheets'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={contactSyncBusy !== null}
+                    onClick={() => void handlePushServiceContacts()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-600 bg-teal-50 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50 dark:border-teal-700 dark:bg-teal-950/50 dark:text-teal-200 whitespace-nowrap"
+                  >
+                    <Send className={`h-3.5 w-3.5 ${contactSyncBusy === 'push' ? 'animate-pulse' : ''}`} />
+                    {contactSyncBusy === 'push' ? 'Mengirim...' : 'Kirim ke Sheets'}
+                  </button>
+                </div>
               </div>
+
+              {contactSyncMsg && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
+                    contactSyncMsg.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
+                  }`}
+                >
+                  <p className="font-semibold">{contactSyncMsg.text}</p>
+                  {contactSyncMsg.hint && (
+                    <p className="text-[11px] opacity-90">{contactSyncMsg.hint}</p>
+                  )}
+                </div>
+              )}
 
               {/* BP-BK */}
               <div className="space-y-3">

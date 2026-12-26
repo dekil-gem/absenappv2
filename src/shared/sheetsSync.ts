@@ -25,6 +25,7 @@ import {
   sanitizeTreasurerContacts,
   sanitizeUiScale,
 } from './rules';
+import { buildScheduleExportRows, buildSubjectSummaryRows, SCHEDULE_OVERRIDE_TYPE_LABELS } from './schedules';
 import { filterEmptyHistoryTabs } from './historyMerge';
 import type {
   DailyDriveArchiveEntry,
@@ -130,6 +131,85 @@ export function diagnoseAppsScriptUrl(rawUrl: string): { ok: boolean; error?: st
     };
   }
   return { ok: true };
+}
+
+export const APPS_SCRIPT_VERSION = '2026-12-25-v5';
+
+export const APPS_SCRIPT_MANIFEST_JSON = JSON.stringify(
+  {
+    timeZone: 'Asia/Jakarta',
+    dependencies: {},
+    exceptionLogging: 'STACKDRIVER',
+    runtimeVersion: 'V8',
+    oauthScopes: [
+      'https://www.googleapis.com/auth/spreadsheets',
+      'https://www.googleapis.com/auth/drive',
+    ],
+    webapp: {
+      executeAs: 'USER_DEPLOYING',
+      access: 'ANYONE_ANONYMOUS',
+    },
+  },
+  null,
+  2
+);
+
+/**
+ * Translates raw Google Apps Script errors (including Traditional/Simplified Chinese,
+ * English, or Indonesian DriveApp / authorization errors) into clear Indonesian guidance.
+ */
+export function diagnoseAppsScriptError(rawError: string): {
+  message: string;
+  hint: string;
+  code?: string;
+} {
+  const err = String(rawError ?? '').trim();
+  const low = err.toLowerCase();
+
+  const isDrivePermissionErr =
+    low.includes('driveapp') ||
+    low.includes('auth/drive') ||
+    err.includes('沒有呼叫') ||
+    err.includes('沒有權限') ||
+    err.includes('没有权限') ||
+    err.includes('必要權限') ||
+    low.includes('you do not have permission to call') ||
+    low.includes('authorization is required') ||
+    low.includes('insufficient permissions');
+
+  if (isDrivePermissionErr) {
+    return {
+      code: 'DRIVE_PERMISSION_REQUIRED',
+      message: 'Izin Google Drive pada skrip Google Apps Script belum disetujui (DriveApp.createFolder).',
+      hint: 'Buka Google Spreadsheet → Ekstensi → Apps Script → salin Code.gs terbaru (dan pastikan appsscript.json berisi scope https://www.googleapis.com/auth/drive) → pilih fungsi "otorisasiIzinDriveDanSheets" lalu klik Jalankan (Run) dan Izinkan akses Google Drive → Deploy → Kelola deployment → Edit → Versi baru → Deploy.',
+    };
+  }
+
+  if (low.includes('token')) {
+    return {
+      code: 'SECRET_MISMATCH',
+      message: err || 'Token rahasia Apps Script tidak cocok.',
+      hint: 'Periksa kembali Token Rahasia Apps Script di aplikasi dan variabel SECRET_TOKEN di Code.gs.',
+    };
+  }
+
+  if (
+    low.includes('archive_daily_drive') ||
+    low.includes('upsert_schedules') ||
+    low.includes('pull_schedules') ||
+    low.includes('unknown action')
+  ) {
+    return {
+      code: 'LEGACY_SCRIPT',
+      message: 'Versi Google Apps Script di Spreadsheet Anda masih versi lama.',
+      hint: 'Salin ulang Code.gs terbaru dari tab Skrip Apps Script, lalu Deploy → Kelola deployment → Edit → Versi baru → Deploy.',
+    };
+  }
+
+  return {
+    message: err || 'Gagal berkomunikasi dengan Google Apps Script.',
+    hint: 'Periksa izin skrip Google Spreadsheet, URL /exec, dan pastikan deployment masih aktif (akses: Siapa saja).',
+  };
 }
 
 export function buildClassRecapRows(
@@ -519,9 +599,219 @@ export function buildFullSpreadsheetPayload(
       syncedBy,
       reason,
     },
-    counts,
+    counts: {
+      ...counts,
+      jadwalGuru: (store.teacherSchedules ?? []).length,
+      acaraKhusus: (store.scheduleOverrides ?? []).length,
+    },
     tabs: safeTabs,
   };
+}
+
+export interface ScheduleSpreadsheetPayload {
+  action: 'upsert_schedules';
+  appendOnly: boolean;
+  preserveExisting: boolean;
+  protectFormat: boolean;
+  syncedAt: string;
+  syncedBy: string;
+  tabs: {
+    Jadwal_Guru: Array<Record<string, string | number>>;
+    Mata_Pelajaran: Array<Record<string, string | number>>;
+    Acara_Khusus: Array<Record<string, string | number>>;
+  };
+}
+
+export function buildScheduleSpreadsheetPayload(
+  store: StoreData,
+  settings: ServerSettings,
+  syncedBy = 'Admin'
+): ScheduleSpreadsheetPayload {
+  const schedules = store.teacherSchedules ?? [];
+  const overrides = store.scheduleOverrides ?? [];
+  const jadwalRows = buildScheduleExportRows(schedules).map((r) => ({ ...r }));
+  const mapelRows = buildSubjectSummaryRows(schedules, settings.effectiveDays).map((r) => ({ ...r }));
+  const acaraRows = overrides.map((o) => ({
+    ID: o.id,
+    Tanggal: o.date,
+    Jenis: SCHEDULE_OVERRIDE_TYPE_LABELS[o.type] ?? o.type,
+    Judul: o.title,
+    Mulai: o.startTime || 'Seharian',
+    Selesai: o.endTime || 'Seharian',
+    Kelas: o.classNames.length > 0 ? o.classNames.join(', ') : 'Semua Kelas',
+    Catatan: o.note || '',
+    Aktif: o.active ? 'Ya' : 'Tidak',
+  }));
+  return {
+    action: 'upsert_schedules',
+    appendOnly: true,
+    preserveExisting: true,
+    protectFormat: settings.sheetsProtectFormat !== false,
+    syncedAt: formatWibTimestamp(new Date()),
+    syncedBy,
+    tabs: {
+      Jadwal_Guru: jadwalRows,
+      Mata_Pelajaran: mapelRows,
+      Acara_Khusus: acaraRows,
+    },
+  };
+}
+
+export interface ServiceContactSheetRow {
+  ID: string;
+  Kategori: 'BP-BK' | 'Bendahara';
+  Tingkat: string;
+  Label: string;
+  Nama: string;
+  No_WA: string;
+  Diperbarui: string;
+}
+
+export function buildServiceContactRows(
+  settings: Pick<ServerSettings, 'counselorContacts' | 'treasurerContacts' | 'updatedAt'>
+): ServiceContactSheetRow[] {
+  const updatedAt = formatWibTimestamp(settings.updatedAt || new Date());
+  const rows: ServiceContactSheetRow[] = [];
+  for (const entry of sanitizeCounselorContacts(settings.counselorContacts)) {
+    const level = entry.level.trim() || 'X';
+    rows.push({
+      ID: `BPBK-${level.toUpperCase()}`,
+      Kategori: 'BP-BK',
+      Tingkat: level,
+      Label: entry.label || `BP-BK Kelas ${level}`,
+      Nama: entry.name || '',
+      No_WA: entry.phone || '',
+      Diperbarui: updatedAt,
+    });
+  }
+  for (const entry of sanitizeTreasurerContacts(settings.treasurerContacts)) {
+    const level = entry.level.trim() || 'X';
+    rows.push({
+      ID: `BEND-${level.toUpperCase()}`,
+      Kategori: 'Bendahara',
+      Tingkat: level,
+      Label: entry.label || `Bendahara Kelas ${level}`,
+      Nama: entry.name || '',
+      No_WA: entry.phone || '',
+      Diperbarui: updatedAt,
+    });
+  }
+  return rows;
+}
+
+function levelToKelasNumberLabel(level: string): string {
+  const up = level.trim().toUpperCase();
+  if (up === 'X') return 'Kelas 10';
+  if (up === 'XI') return 'Kelas 11';
+  if (up === 'XII') return 'Kelas 12';
+  return `Tingkat ${up}`;
+}
+
+export function buildServiceContactSettingsRows(
+  settings: Pick<ServerSettings, 'counselorContacts' | 'treasurerContacts'>
+): Array<{ Kunci: string; Nilai: string }> {
+  const rows: Array<{ Kunci: string; Nilai: string }> = [];
+  const counselors = sanitizeCounselorContacts(settings.counselorContacts);
+  const treasurers = sanitizeTreasurerContacts(settings.treasurerContacts);
+  for (const c of counselors) {
+    const lvl = levelToKelasNumberLabel(c.level);
+    rows.push({ Kunci: `BP-BK ${lvl} Nama`, Nilai: c.name || '' });
+    rows.push({ Kunci: `BP-BK ${lvl} WA`, Nilai: c.phone || '' });
+  }
+  for (const t of treasurers) {
+    const lvl = levelToKelasNumberLabel(t.level);
+    rows.push({ Kunci: `Bendahara ${lvl} Nama`, Nilai: t.name || '' });
+    rows.push({ Kunci: `Bendahara ${lvl} WA`, Nilai: t.phone || '' });
+  }
+  rows.push({ Kunci: 'Kontak BP-BK JSON', Nilai: JSON.stringify(counselors) });
+  rows.push({ Kunci: 'Kontak Bendahara JSON', Nilai: JSON.stringify(treasurers) });
+  return rows;
+}
+
+export function buildServiceContactsSpreadsheetPayload(
+  settings: ServerSettings,
+  syncedBy = 'Admin'
+): {
+  action: 'upsert_service_contacts';
+  appendOnly: true;
+  preserveExisting: true;
+  protectFormat: boolean;
+  syncedAt: string;
+  syncedBy: string;
+  tabs: {
+    Kontak_Layanan: Array<Record<string, string>>;
+    Pengaturan: Array<Record<string, string>>;
+  };
+} {
+  return {
+    action: 'upsert_service_contacts',
+    appendOnly: true,
+    preserveExisting: true,
+    protectFormat: settings.sheetsProtectFormat !== false,
+    syncedAt: formatWibTimestamp(new Date()),
+    syncedBy,
+    tabs: {
+      Kontak_Layanan: buildServiceContactRows(settings).map((r) => ({ ...r })),
+      Pengaturan: buildServiceContactSettingsRows(settings).map((r) => ({ ...r })),
+    },
+  };
+}
+
+export function parseServiceContactsFromSheetRows(
+  rows: Array<Record<string, unknown>>
+): {
+  counselorContacts?: ServerSettings['counselorContacts'];
+  treasurerContacts?: ServerSettings['treasurerContacts'];
+} {
+  if (!Array.isArray(rows) || rows.length === 0) return {};
+  const counselors: Array<{ level: string; label: string; name: string; phone: string }> = [];
+  const treasurers: Array<{ level: string; label: string; name: string; phone: string }> = [];
+
+  const pick = (row: Record<string, unknown>, keys: string[]): string => {
+    for (const k of Object.keys(row)) {
+      const norm = k.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (keys.includes(norm)) {
+        const val = String(row[k] ?? '').trim();
+        if (val) return val;
+      }
+    }
+    return '';
+  };
+
+  for (const row of rows) {
+    const rawCat = pick(row, ['kategori', 'category', 'jenis', 'tipe']).toLowerCase();
+    const rawLabel = pick(row, ['label', 'keterangan', 'unit', 'jabatan']);
+    const rawLevel = pick(row, ['tingkat', 'level', 'kelas']);
+    const name = pick(row, ['nama', 'namalengkap', 'name', 'petugas']);
+    const phone = pick(row, ['nowa', 'wa', 'whatsapp', 'nohp', 'hp', 'telepon', 'phone']);
+    if (!name && !phone) continue;
+
+    let level = rawLevel.toUpperCase();
+    if (!level) {
+      const combined = `${rawLabel} ${pick(row, ['id'])}`.toUpperCase();
+      if (/\bXII\b|\b12\b/.test(combined)) level = 'XII';
+      else if (/\bXI\b|\b11\b/.test(combined)) level = 'XI';
+      else if (/\bX\b|\b10\b/.test(combined)) level = 'X';
+      else level = 'X';
+    } else if (level === '10' || level.includes('10')) level = 'X';
+    else if (level === '11' || level.includes('11')) level = 'XI';
+    else if (level === '12' || level.includes('12')) level = 'XII';
+
+    const label = rawLabel || `Tingkat ${level} (${levelToKelasNumberLabel(level)})`;
+    if (rawCat.includes('bend') || rawLabel.toLowerCase().includes('bend')) {
+      treasurers.push({ level, label, name, phone: phone.replace(/[^0-9+]/g, '') });
+    } else if (rawCat.includes('bp') || rawCat.includes('bk') || rawLabel.toLowerCase().includes('bp') || rawLabel.toLowerCase().includes('bk')) {
+      counselors.push({ level, label, name, phone: phone.replace(/[^0-9+]/g, '') });
+    }
+  }
+
+  const out: {
+    counselorContacts?: ServerSettings['counselorContacts'];
+    treasurerContacts?: ServerSettings['treasurerContacts'];
+  } = {};
+  if (counselors.length > 0) out.counselorContacts = sanitizeCounselorContacts(counselors);
+  if (treasurers.length > 0) out.treasurerContacts = sanitizeTreasurerContacts(treasurers);
+  return out;
 }
 
 export function countTotalSpreadsheetRows(counts: SheetSyncCounts | null | undefined): number {
@@ -916,6 +1206,50 @@ export function parseSettingsFromSheetRows(
     }
   }
 
+  // Human-readable BP-BK & Bendahara overrides (so editing individual rows in Google Sheets Pengaturan works!)
+  const levelDefs = [
+    { level: 'X', kelas: 'Kelas 10', label: 'Tingkat X (Kelas 10)' },
+    { level: 'XI', kelas: 'Kelas 11', label: 'Tingkat XI (Kelas 11)' },
+    { level: 'XII', kelas: 'Kelas 12', label: 'Tingkat XII (Kelas 12)' },
+  ];
+  const existingCounselors = Array.isArray(patch.counselorContacts)
+    ? (patch.counselorContacts as Array<{ level: string; label: string; name: string; phone: string }>)
+    : [];
+  const readableCounselors = levelDefs.map((d) => {
+    const base = existingCounselors.find((c) => c.level === d.level);
+    const rawName = get(`BP-BK ${d.kelas} Nama`);
+    const rawWa = get(`BP-BK ${d.kelas} WA`);
+    const name = rawName ?? base?.name ?? '';
+    const phone = (rawWa ?? base?.phone ?? '').replace(/[^0-9+]/g, '');
+    return {
+      hasOverride: Boolean(rawName || rawWa),
+      entry: { level: d.level, label: d.label, name, phone },
+    };
+  });
+  if (readableCounselors.some((x) => x.hasOverride)) {
+    patch.counselorContacts = sanitizeCounselorContacts(readableCounselors.map((x) => x.entry));
+    if (!appliedKeys.includes('counselorContacts')) appliedKeys.push('counselorContacts');
+  }
+
+  const existingTreasurers = Array.isArray(patch.treasurerContacts)
+    ? (patch.treasurerContacts as Array<{ level: string; label: string; name: string; phone: string }>)
+    : [];
+  const readableTreasurers = levelDefs.map((d) => {
+    const base = existingTreasurers.find((c) => c.level === d.level);
+    const rawName = get(`Bendahara ${d.kelas} Nama`);
+    const rawWa = get(`Bendahara ${d.kelas} WA`);
+    const name = rawName ?? base?.name ?? '';
+    const phone = (rawWa ?? base?.phone ?? '').replace(/[^0-9+]/g, '');
+    return {
+      hasOverride: Boolean(rawName || rawWa),
+      entry: { level: d.level, label: d.label, name, phone },
+    };
+  });
+  if (readableTreasurers.some((x) => x.hasOverride)) {
+    patch.treasurerContacts = sanitizeTreasurerContacts(readableTreasurers.map((x) => x.entry));
+    if (!appliedKeys.includes('treasurerContacts')) appliedKeys.push('treasurerContacts');
+  }
+
   return { patch, appliedKeys };
 }
 
@@ -978,6 +1312,10 @@ var DEFAULT_HEADERS = {
   Pengguna: ['Username','Nama','Peran','Mapel','Kelas_Binaan','No_WA','Aktif','Diperbarui','Kata_Sandi','PIN'],
   Log_WA: ['ID','Waktu','Penerima','No_WA','Kategori','Provider','Status','Pesan','Detail'],
   Pengaturan: ['Kunci','Nilai'],
+  Kontak_Layanan: ['ID','Kategori','Tingkat','Label','Nama','No_WA','Diperbarui'],
+  Jadwal_Guru: ['ID','Nama_Guru','Hari','Jam_Mulai','Jam_Selesai','Kelas','Mapel','Sesi','Aktif'],
+  Mata_Pelajaran: ['Mata_Pelajaran','Jumlah_Sesi','Guru_Pengampu','Kelas','Hari'],
+  Acara_Khusus: ['ID','Tanggal','Jenis','Judul','Mulai','Selesai','Kelas','Catatan','Aktif'],
   Arsip_Harian: ['Tanggal','Nama_File','Tautan_Spreadsheet','Tautan_Folder_Drive','Tautan_JSON','Status_Hari','Hadir','Terlambat','Pulang','Hadir_Efektif','Izin_Penuh','Sakit_Penuh','Izin_Sesi','Sakit_Sesi','Belum_Absen','Persentase_Hadir','Total_Pengaturan','Diperbarui']
 };
 
@@ -995,6 +1333,10 @@ var TAB_KEY_CONFIG = {
   Pengguna: { primary: ['Username'], fallback: ['Nama', 'Peran'] },
   Log_WA: { primary: ['ID'], fallback: ['Waktu', 'No_WA', 'Kategori'] },
   Pengaturan: { primary: ['Kunci'] },
+  Kontak_Layanan: { primary: ['ID'], fallback: ['Kategori', 'Tingkat'] },
+  Jadwal_Guru: { primary: ['ID'], fallback: ['Nama_Guru', 'Hari', 'Kelas', 'Jam_Mulai'] },
+  Mata_Pelajaran: { primary: ['Mata_Pelajaran'] },
+  Acara_Khusus: { primary: ['ID'], fallback: ['Tanggal', 'Judul'] },
   Arsip_Harian: { primary: ['Tanggal'] }
 };
 
@@ -1174,10 +1516,13 @@ function jsonResponse(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+var SCRIPT_VERSION = '${APPS_SCRIPT_VERSION}';
+
 function doGet() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   return jsonResponse({
     ok: true,
+    scriptVersion: SCRIPT_VERSION,
     mode: READ_ONLY_MODE ? 'read-only-protected' : 'append-only-preserve-sheet',
     readOnly: READ_ONLY_MODE,
     protectFormat: PROTECT_FORMAT,
@@ -1185,8 +1530,24 @@ function doGet() {
     spreadsheetName: ss.getName(),
     spreadsheetUrl: ss.getUrl(),
     sheetNames: ss.getSheets().map(function(s) { return s.getName(); }),
+    scheduleTabPresent: Boolean(ss.getSheetByName('Jadwal_Guru')),
     serverTime: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB'
   });
+}
+
+/**
+ * JALANKAN FUNGSI INI SEKALI DI EDITOR APPS SCRIPT UNTUK MEMBERI IZIN GOOGLE DRIVE & SHEETS:
+ * 1. Pilih "otorisasiIzinDriveDanSheets" pada dropdown fungsi di atas editor.
+ * 2. Klik "Jalankan" (Run) -> Tinjau Izin -> Pilih akun Google Anda -> Lanjutan -> Buka -> Izinkan.
+ * 3. Setelah muncul "Otorisasi berhasil" di Log Eksekusi, lakukan:
+ *    Deploy -> Kelola deployment -> Edit (pensil) -> Versi: Versi baru -> Deploy.
+ */
+function otorisasiIzinDriveDanSheets() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var root = DriveApp.getRootFolder();
+  var info = 'Otorisasi berhasil! Spreadsheet: ' + ss.getName() + ' | Drive Root: ' + root.getName();
+  Logger.log(info);
+  return info;
 }
 
 function buildCompositeKey(obj, fields) {
@@ -1452,6 +1813,20 @@ function saveOrUpdateJsonInFolder(folder, fileName, jsonContent) {
   return folder.createFile(fileName, jsonContent, MimeType.PLAIN_TEXT);
 }
 
+function isDriveAuthError(err) {
+  var msg = String(err && err.message ? err.message : err);
+  var low = msg.toLowerCase();
+  return (
+    low.indexOf('driveapp') >= 0 ||
+    low.indexOf('auth/drive') >= 0 ||
+    low.indexOf('permission') >= 0 ||
+    low.indexOf('authorization') >= 0 ||
+    msg.indexOf('沒有呼叫') >= 0 ||
+    msg.indexOf('沒有權限') >= 0 ||
+    msg.indexOf('必要權限') >= 0
+  );
+}
+
 function archiveDailyToDrive(mainSs, payload) {
   var date = String(payload.date || Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd'));
   var folderName = String(payload.folderName || 'Arsip AbsensiQR MA BAITULHIKMAH').trim();
@@ -1459,8 +1834,21 @@ function archiveDailyToDrive(mainSs, payload) {
   var jsonFileName = String(payload.jsonFileName || ('backup_absensiqr_' + date + '.json')).trim();
   var nowWib = Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB';
 
-  var folder = getOrCreateDriveFolder(folderName);
-  var dailySs = getOrCreateDailyArchiveSpreadsheet(folder, fileName);
+  var folder;
+  var dailySs;
+  try {
+    folder = getOrCreateDriveFolder(folderName);
+    dailySs = getOrCreateDailyArchiveSpreadsheet(folder, fileName);
+  } catch (driveErr) {
+    if (isDriveAuthError(driveErr)) {
+      return {
+        ok: false,
+        errorCode: 'DRIVE_PERMISSION_REQUIRED',
+        error: 'Izin Google Drive belum disetujui untuk DriveApp.createFolder (scope: https://www.googleapis.com/auth/drive). Jalankan fungsi otorisasiIzinDriveDanSheets() sekali di editor Apps Script lalu Deploy Versi baru.'
+      };
+    }
+    throw driveErr;
+  }
 
   var tabs = payload.tabs || {};
   var order = ['Ringkasan', 'Rekap_Kelas', 'Absensi', 'Izin_Sakit', 'Siswa', 'Guru', 'Tendik', 'Pengguna', 'Kalender', 'Log_WA', 'Pengaturan'];
@@ -1536,6 +1924,7 @@ function doPost(e) {
     if (action === 'ping') {
       return jsonResponse({
         ok: true,
+        scriptVersion: SCRIPT_VERSION,
         mode: READ_ONLY_MODE ? 'read-only-protected' : 'append-only-preserve-sheet',
         readOnly: READ_ONLY_MODE,
         protectFormat: PROTECT_FORMAT,
@@ -1543,6 +1932,7 @@ function doPost(e) {
         spreadsheetName: ss.getName(),
         spreadsheetUrl: ss.getUrl(),
         sheetNames: ss.getSheets().map(function(s) { return s.getName(); }),
+        scheduleTabPresent: Boolean(ss.getSheetByName('Jadwal_Guru')),
         serverTime: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB'
       });
     }
@@ -1591,13 +1981,14 @@ function doPost(e) {
       });
     }
 
-    // 4. TARIK PENGATURAN SAJA
+    // 4. TARIK PENGATURAN & KONTAK LAYANAN SAJA
     if (action === 'pull_settings') {
       return jsonResponse({
         ok: true,
         spreadsheetName: ss.getName(),
         spreadsheetUrl: ss.getUrl(),
         pengaturan: readTabObjects(ss, 'Pengaturan'),
+        kontakLayanan: readTabObjects(ss, 'Kontak_Layanan'),
         fetchedAt: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB'
       });
     }
@@ -1652,7 +2043,69 @@ function doPost(e) {
       return jsonResponse(archived);
     }
 
-    // 6c. TARIK DAFTAR ARSIP HARIAN (DARI TAB Arsip_Harian)
+    // 6c. TARIK JADWAL GURU, MATA PELAJARAN & ACARA KHUSUS
+    if (action === 'pull_schedules') {
+      return jsonResponse({
+        ok: true,
+        scriptVersion: SCRIPT_VERSION,
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        jadwalGuru: readTabObjects(ss, 'Jadwal_Guru'),
+        mataPelajaran: readTabObjects(ss, 'Mata_Pelajaran'),
+        acaraKhusus: readTabObjects(ss, 'Acara_Khusus'),
+        fetchedAt: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB'
+      });
+    }
+
+    // 6d. TAMBAH TAB / BARIS JADWAL GURU, MATA PELAJARAN & ACARA KHUSUS (STRICT APPEND-ONLY)
+    if (action === 'upsert_schedules') {
+      if (blockWrites) return rejectReadOnly();
+      var schTabs = payload.tabs || {};
+      var schWritten = {};
+      var schOrder = ['Jadwal_Guru', 'Mata_Pelajaran', 'Acara_Khusus'];
+      for (var si = 0; si < schOrder.length; si++) {
+        var sTab = schOrder[si];
+        if (schTabs[sTab] !== undefined) {
+          schWritten[sTab] = upsertTabRows(ss, sTab, schTabs[sTab], protectFormatFlag);
+        }
+      }
+      return jsonResponse({
+        ok: true,
+        mode: 'append-only-preserve-sheet',
+        scriptVersion: SCRIPT_VERSION,
+        protectFormat: protectFormatFlag,
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        scheduleTabPresent: Boolean(ss.getSheetByName('Jadwal_Guru')),
+        written: schWritten,
+        syncedAt: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB'
+      });
+    }
+
+    // 6d-2. TAMBAH TAB / BARIS KONTAK BP-BK & BENDAHARA (STRICT APPEND-ONLY)
+    if (action === 'upsert_service_contacts') {
+      if (blockWrites) return rejectReadOnly();
+      var scTabs = payload.tabs || {};
+      var scWritten = {};
+      if (scTabs.Kontak_Layanan !== undefined) {
+        scWritten.Kontak_Layanan = upsertTabRows(ss, 'Kontak_Layanan', scTabs.Kontak_Layanan, protectFormatFlag);
+      }
+      if (scTabs.Pengaturan !== undefined) {
+        scWritten.Pengaturan = upsertTabRows(ss, 'Pengaturan', scTabs.Pengaturan, protectFormatFlag);
+      }
+      return jsonResponse({
+        ok: true,
+        mode: 'append-only-preserve-sheet',
+        scriptVersion: SCRIPT_VERSION,
+        protectFormat: protectFormatFlag,
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl(),
+        written: scWritten,
+        syncedAt: Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd HH:mm:ss') + ' WIB'
+      });
+    }
+
+    // 6e. TARIK DAFTAR ARSIP HARIAN (DARI TAB Arsip_Harian)
     if (action === 'pull_daily_archives') {
       return jsonResponse({
         ok: true,
@@ -1667,7 +2120,7 @@ function doPost(e) {
     if (blockWrites) return rejectReadOnly();
     var tabs = payload.tabs || {};
     var skipSettings = Boolean(payload.skipSettings);
-    var order = ['Ringkasan', 'Siswa', 'Guru', 'Tendik', 'Absensi', 'Izin_Sakit', 'Rekap_Kelas', 'Kalender', 'Pengguna', 'Log_WA', 'Pengaturan'];
+    var order = ['Ringkasan', 'Siswa', 'Guru', 'Tendik', 'Absensi', 'Izin_Sakit', 'Rekap_Kelas', 'Kalender', 'Pengguna', 'Log_WA', 'Pengaturan', 'Kontak_Layanan', 'Jadwal_Guru', 'Mata_Pelajaran', 'Acara_Khusus'];
     var written = {};
     for (var i = 0; i < order.length; i++) {
       var name = order[i];

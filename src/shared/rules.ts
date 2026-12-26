@@ -54,7 +54,9 @@ export function createDefaultSheetsPullScopes(): SheetsPullScopes {
 }
 
 export function sanitizeSheetsSyncMode(raw: unknown): SheetsSyncMode {
-  return raw === 'append_only' ? 'append_only' : 'read_only';
+  if (raw === 'two_way') return 'two_way';
+  if (raw === 'append_only') return 'append_only';
+  return 'read_only';
 }
 
 export function sanitizeSheetsLivePullIntervalSec(raw: unknown): number {
